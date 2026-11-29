@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node server.js",
     "dev": "concurrently -k \"node server.js\" \"vite\"",
-    "build": "vite build"
+    "build": "vite build",
+    "seed": "node scripts/seed.js",
+    "migrate:phase1": "node scripts/migrate-phase1.js --apply",
+    "migrate:phase1:dry": "node scripts/migrate-phase1.js"
   },
   "keywords": [],
   "author": "",

@@ -70,12 +70,17 @@ router.post('/challenge/verify', async (req, res) => {
 
   const item = await db.getFoundItemById(foundItemId);
   const normalizedAttempt = normalizeAnswer(claimantAnswer);
-  const normalizedTarget = normalizeAnswer(challenge.answerNormalized);
+  let isMatch = false;
 
-  // Check matching: exact match OR target keywords contained in claimant's detailed explanation
-  const isMatch = normalizedAttempt === normalizedTarget ||
-    normalizedAttempt.includes(normalizedTarget) ||
-    normalizedTarget.includes(normalizedAttempt);
+  if (challenge.answerHash && challenge.answerSalt) {
+    isMatch = db.hashChallengeAnswer(claimantAnswer, challenge.answerSalt) === challenge.answerHash;
+  } else {
+    const normalizedTarget = normalizeAnswer(challenge.answerNormalized);
+    // Compatibility for records created before the standalone migration.
+    isMatch = normalizedAttempt === normalizedTarget ||
+      normalizedAttempt.includes(normalizedTarget) ||
+      normalizedTarget.includes(normalizedAttempt);
+  }
 
   if (isMatch) {
     // Automatically generate a pre-approved fast-pass claim

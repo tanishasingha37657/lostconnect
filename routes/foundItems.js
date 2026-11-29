@@ -12,30 +12,10 @@ const { sendMatchNotificationEmail } = require('../services/email');
 
 // GET /api/found-items (Search & Filter)
 router.get('/', async (req, res) => {
-  const { search, category, location, status } = req.query;
-  let items = await db.getAllFoundItems();
-  const locations = [...new Set(items.map(item => item.location).filter(Boolean))].sort();
-
-  if (category && category !== 'all') {
-    items = items.filter(i => (i.category || '').toLowerCase() === category.toLowerCase());
-  }
-
-  if (location && location !== 'all') {
-    items = items.filter(i => (i.location || '').toLowerCase().includes(location.toLowerCase()));
-  }
-
-  if (status && status !== 'all') {
-    items = items.filter(i => i.status === status);
-  }
-
-  if (search && search.trim() !== '') {
-    const q = String(search).toLowerCase().trim();
-    items = items.filter(i =>
-      (i.title || '').toLowerCase().includes(q) ||
-      (i.location || '').toLowerCase().includes(q) ||
-      (i.description || '').toLowerCase().includes(q)
-    );
-  }
+  const { search, category, location, status, page, limit } = req.query;
+  const pageResult = await db.getFoundItems({ search, category, location, status, page, limit });
+  const items = pageResult.items;
+  const locations = pageResult.locations;
 
   // Hide internal answers for security, expose challenge flag
   const safeItems = await Promise.all(items.map(async item => ({
@@ -45,9 +25,11 @@ router.get('/', async (req, res) => {
 
   res.json({
     success: true,
-    total: safeItems.length,
+    total: pageResult.total,
     locations,
-    items: safeItems
+    items: safeItems,
+    page: pageResult.page,
+    limit: pageResult.limit
   });
 });
 

@@ -17,26 +17,16 @@ router.get('/claims/lookup', async (req, res) => {
   }
 
   const q = query.trim().toUpperCase();
-  const allClaims = await db.getAllClaims();
+  const searchMatches = await db.searchClaims(q);
 
-  // Search by exact claim code (e.g. LC-CLAIM-8921), student ID (e.g. 2600000), or item ID
-  const matches = allClaims.filter(c =>
-    (c.claimCode && c.claimCode.toUpperCase().includes(q)) ||
-    (c.studentId && c.studentId.includes(q)) ||
-    (c.qrPayload && c.qrPayload.toUpperCase().includes(q)) ||
-    (String(c.foundItemId) === q)
-  );
-
-  if (matches.length === 0) {
+  if (searchMatches.length === 0) {
     return res.status(404).json({
       found: false,
       message: `No active claims found matching "${query}". Verify Student ID or Claim Code.`
     });
   }
 
-  // Enrich with item details
-  const enriched = await Promise.all(matches.map(async claim => {
-    const item = await db.getFoundItemById(claim.foundItemId);
+  const enriched = searchMatches.map(({ claim, item }) => {
     return {
       claimId: claim.id,
       claimCode: claim.claimCode,
@@ -58,7 +48,7 @@ router.get('/claims/lookup', async (req, res) => {
       } : null,
       createdAt: claim.createdAt
     };
-  }));
+  });
 
   res.json({
     found: true,
@@ -96,25 +86,12 @@ router.patch('/claims/:id/handover', async (req, res) => {
 
 // GET /api/security/stats
 router.get('/stats', async (req, res) => {
-  const [foundItems, lostItems, claims] = await Promise.all([
-    db.getAllFoundItems(),
-    db.getAllLostItems(),
-    db.getAllClaims()
-  ]);
-
-  const inCustody = foundItems.filter(i => i.status === 'in_custody' || i.status === 'at_reception').length;
-  const reunited = foundItems.filter(i => i.status === 'returned').length + lostItems.filter(i => i.status === 'resolved').length;
-  const pendingClaims = claims.filter(c => c.status === 'pending_verification').length;
+  const stats = await db.getSecurityStats();
 
   res.json({
     success: true,
     desk: 'Central Block Room 104',
-    stats: {
-      itemsInCustody: inCustody,
-      pendingClaims,
-      reunitedBelongings: Math.max(reunited, 14), // Baseline university stat
-      activeLostReports: lostItems.filter(i => i.status === 'active').length
-    }
+    stats
   });
 });
 
