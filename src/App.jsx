@@ -19,8 +19,25 @@ const categoryIcons = {
   bags: '👜',
 };
 
-async function request(path, options = {}) {
-  const response = await fetch(path, options);
+function readCsrfCookie() {
+  const cookie = document.cookie.split(';').map(part => part.trim())
+    .find(part => part.startsWith('lc_csrf='));
+  return cookie ? decodeURIComponent(cookie.slice('lc_csrf='.length)) : '';
+}
+
+async function request(path, options = {}, canRefresh = true) {
+  const response = await fetch(path, { credentials: 'same-origin', ...options });
+  if (response.status === 401 && canRefresh && !path.startsWith('/api/auth/')) {
+    const csrfToken = readCsrfCookie();
+    if (csrfToken) {
+      const refresh = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'x-csrf-token': csrfToken },
+      });
+      if (refresh.ok) return request(path, options, false);
+    }
+  }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'The request could not be completed.');
   return data;
@@ -67,6 +84,7 @@ function App() {
   const [claimPass, setClaimPass] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
+  const [passwordResetToken, setPasswordResetToken] = useState('');
 
   const itemQuery = useCallback(() => {
     const params = new URLSearchParams();
@@ -104,15 +122,36 @@ function App() {
   }, [itemQuery, notify]);
 
   useEffect(() => {
-    const token = localStorage.getItem('lostconnect-token');
-    if (!token) return;
-    request('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } })
-      .then(data => {
-        if (data.authenticated) setUser(data.user);
-        else localStorage.removeItem('lostconnect-token');
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const verificationToken = params.get('verify-email');
+    const resetToken = params.get('reset-password');
+    if (resetToken) {
+      setPasswordResetToken(resetToken);
+      setModal('reset-password');
+    }
+    if (verificationToken || resetToken) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    request('/api/auth/csrf')
+      .then(() => {
+        if (!verificationToken) return null;
+        return request('/api/auth/verify-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: verificationToken }),
+        });
       })
-      .catch(error => notify(error.message, 'error'));
-  }, []);
+      .then(data => {
+        if (data && active) {
+          notify(data.message);
+        }
+        return request('/api/auth/me');
+      })
+      .then(data => { if (active && data?.authenticated) setUser(data.user); })
+      .catch(error => { if (active) notify(error.message, 'error'); });
+    return () => { active = false; };
+  }, [notify]);
 
   useEffect(() => {
     if (!user) {
@@ -186,9 +225,8 @@ function App() {
       const data = await request('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: new FormData(event.currentTarget).get('email') }),
+        body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget).entries())),
       });
-      localStorage.setItem('lostconnect-token', data.token);
       setUser(data.user);
       setModal('');
       notify(`Welcome, ${data.user.name}.`);
@@ -203,10 +241,93 @@ function App() {
     }
   }
 
+  async function handleRegister(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const formData = new FormData(event.currentTarget);
+      const data = await request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.fromEntries(formData.entries())),
+      });
+      setModal('login');
+      notify(data.message, 'info');
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleForgotPassword(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const email = new FormData(event.currentTarget).get('email');
+      const data = await request('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      setModal('login');
+      notify(data.message, 'info');
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResendVerification(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const email = new FormData(event.currentTarget).get('email');
+      const data = await request('/api/auth/verify-email/resend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      setModal('login');
+      notify(data.message, 'info');
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetPassword(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const formData = new FormData(event.currentTarget);
+      const data = await request('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: passwordResetToken,
+          password: formData.get('password'),
+        }),
+      });
+      setModal('login');
+      setPasswordResetToken('');
+      notify(data.message, 'info');
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleLogout() {
     try {
-      await request('/api/auth/logout', { method: 'POST' });
-      localStorage.removeItem('lostconnect-token');
+      await request('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'x-csrf-token': readCsrfCookie() },
+      });
       setUser(null);
       notify('You have signed out.', 'info');
     } catch (error) {
@@ -536,7 +657,53 @@ function App() {
           <button className="modal-close" onClick={() => setModal('')} aria-label="Close dialog">×</button>
           {modal === 'login' && <>
             <p className="eyebrow">WELCOME TO LOSTCONNECT</p><h2 id="modal-title">Sign in to your campus account</h2><p className="modal-description">Use your university email to report belongings and manage claims.</p>
-            <form className="form-stack" onSubmit={handleLogin}><Field label="Campus email"><input name="email" type="email" placeholder="name@christuniversity.in" defaultValue="test.student@example.com" required /></Field><button className="button button-primary button-wide" disabled={busy}>{busy ? 'Signing in…' : 'Continue with email'}</button></form>
+            <form className="form-stack" onSubmit={handleLogin}>
+              <Field label="Campus email"><input name="email" type="email" autoComplete="username" placeholder="name@university.edu" required /></Field>
+              <Field label="Password"><input name="password" type="password" autoComplete="current-password" required /></Field>
+              <button className="button button-primary button-wide" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+            </form>
+            <div className="catalog-footer">
+              <button className="text-button" onClick={() => setModal('forgot-password')}>Forgot password?</button>
+              <button className="text-button" onClick={() => setModal('resend-verification')}>Resend verification email</button>
+              <button className="text-button" onClick={() => setModal('register')}>Create student account</button>
+            </div>
+          </>}
+
+          {modal === 'register' && <>
+            <p className="eyebrow">CAMPUS ACCOUNT</p><h2 id="modal-title">Create a student account</h2><p className="modal-description">Use your university email. You’ll need to verify it before signing in.</p>
+            <form className="form-stack" onSubmit={handleRegister}>
+              <Field label="Full name"><input name="name" autoComplete="name" minLength="2" maxLength="120" required /></Field>
+              <Field label="University email"><input name="email" type="email" autoComplete="email" required /></Field>
+              <Field label="Password (12-72 UTF-8 bytes, upper/lowercase and number)"><input name="password" type="password" autoComplete="new-password" minLength="12" maxLength="72" required /></Field>
+              <button className="button button-primary button-wide" disabled={busy}>{busy ? 'Creating account…' : 'Register'}</button>
+            </form>
+            <button className="text-button" onClick={() => setModal('login')}>Back to sign in</button>
+          </>}
+
+          {modal === 'forgot-password' && <>
+            <p className="eyebrow">ACCOUNT RECOVERY</p><h2 id="modal-title">Reset your password</h2><p className="modal-description">If the account is eligible, we’ll email a reset link.</p>
+            <form className="form-stack" onSubmit={handleForgotPassword}>
+              <Field label="University email"><input name="email" type="email" autoComplete="email" required /></Field>
+              <button className="button button-primary button-wide" disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
+            </form>
+            <button className="text-button" onClick={() => setModal('login')}>Back to sign in</button>
+          </>}
+
+          {modal === 'resend-verification' && <>
+            <p className="eyebrow">VERIFY YOUR ACCOUNT</p><h2 id="modal-title">Resend verification email</h2><p className="modal-description">If the account can be verified, we’ll send a new link.</p>
+            <form className="form-stack" onSubmit={handleResendVerification}>
+              <Field label="University email"><input name="email" type="email" autoComplete="email" required /></Field>
+              <button className="button button-primary button-wide" disabled={busy}>{busy ? 'Sending…' : 'Resend link'}</button>
+            </form>
+            <button className="text-button" onClick={() => setModal('login')}>Back to sign in</button>
+          </>}
+
+          {modal === 'reset-password' && <>
+            <p className="eyebrow">ACCOUNT RECOVERY</p><h2 id="modal-title">Choose a new password</h2>
+            <form className="form-stack" onSubmit={handleResetPassword}>
+              <Field label="New password (12-72 UTF-8 bytes, upper/lowercase and number)"><input name="password" type="password" autoComplete="new-password" minLength="12" maxLength="72" required /></Field>
+              <button className="button button-primary button-wide" disabled={busy}>{busy ? 'Updating…' : 'Reset password'}</button>
+            </form>
           </>}
 
           {(modal === 'report-lost' || modal === 'report-found') && <>

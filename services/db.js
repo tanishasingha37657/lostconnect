@@ -3,6 +3,11 @@ const path = require('path');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const {
+  createChallengeHash,
+  normalizeAnswer,
+  verifyChallengeAnswer
+} = require('./challengeAnswers');
+const {
   User,
   FoundItem,
   LostItem,
@@ -12,6 +17,7 @@ const {
   Notification,
   AuditLog
 } = require('./models');
+const { createClaimPass } = require('./claimPass');
 const {
   assertFoundItemTransition,
   assertLostItemTransition,
@@ -31,38 +37,58 @@ function idFor(prefix) {
 }
 
 function claimCode() {
-  return `LC-CLAIM-${Math.floor(1000 + Math.random() * 9000)}`;
+  return `LC-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
 }
 
-function normalizeAnswer(text) {
-  if (!text) return '';
-  return String(text).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
-function challengeSalt() {
-  return crypto.randomBytes(16).toString('hex');
-}
-
-function hashChallengeAnswer(answer, salt) {
-  return crypto.createHash('sha256').update(`${normalizeAnswer(answer)}:${salt}`).digest('hex');
-}
-
-async function seedCollection(Model, records) {
+async function seedCollection(Model, records, transform = record => record) {
   if (await Model.exists({})) return;
   if (records.length === 0) return;
-  await Model.insertMany(records.map(({ id, ...record }) => ({ ...record, _id: String(id) })));
+  const documents = await Promise.all(records.map(async input => {
+    const { id, ...record } = input;
+    return { ...(await transform(record)), _id: String(id) };
+  }));
+  await Model.insertMany(documents);
+}
+
+function resolveMongoUri(environment = process.env) {
+  if (environment.NODE_ENV === 'test') {
+    if (!environment.TEST_MONGODB_URI) {
+      throw new Error('TEST_MONGODB_URI is required when NODE_ENV=test');
+    }
+    return environment.TEST_MONGODB_URI;
+  }
+  if (!environment.MONGODB_URI) {
+    throw new Error('MONGODB_URI is required; no default database is selected.');
+  }
+  return environment.MONGODB_URI;
+}
+
+function shouldSeedFixtures(environmentName, connectedDatabaseName) {
+  if (environmentName === 'development') return connectedDatabaseName === 'lostconnect_dev';
+  if (environmentName === 'test') return connectedDatabaseName === 'lostconnect_test';
+  return false;
 }
 
 async function connect() {
-  const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/lostconnect';
-  await mongoose.connect(uri);
+  const isTest = process.env.NODE_ENV === 'test';
+  const uri = resolveMongoUri();
+  if (isTest) {
+    await mongoose.connect(uri, { dbName: 'lostconnect_test' });
+  } else {
+    await mongoose.connect(uri);
+  }
+  if (isTest && mongoose.connection.name !== 'lostconnect_test') {
+    await mongoose.disconnect();
+    throw new Error('NODE_ENV=test requires a database named lostconnect_test');
+  }
+  const canSeedFixtures = shouldSeedFixtures(process.env.NODE_ENV, mongoose.connection.name);
+  if (!canSeedFixtures) return;
 
   const seed = JSON.parse(fs.readFileSync(seedPath, 'utf8'));
   await Promise.all([
     seedCollection(User, seed.users || []),
     seedCollection(FoundItem, (seed.foundItems || []).map(item => ({
       ...item,
-      foundAt: item.createdAt ? new Date(item.createdAt) : undefined,
       createdAt: item.createdAt ? new Date(item.createdAt) : undefined
     }))),
     seedCollection(LostItem, (seed.lostItems || []).map(item => ({
@@ -71,15 +97,10 @@ async function connect() {
         ? new Date(item.lostDateTime)
         : undefined
     }))),
-    seedCollection(Challenge, (seed.challenges || []).map(challenge => {
-      const answer = challenge.answerNormalized || '';
-      const salt = challengeSalt();
-      return {
-        ...challenge,
-        answerNormalized: undefined,
-        answerSalt: salt,
-        answerHash: hashChallengeAnswer(answer, salt)
-      };
+    seedCollection(Challenge, seed.challenges || [], async challenge => ({
+      ...challenge,
+      answerNormalized: undefined,
+      ...(await createChallengeHash(challenge.answerNormalized || ''))
     })),
     seedCollection(Claim, seed.claims || [])
   ]);
@@ -109,7 +130,7 @@ async function updateStatus(Model, id, status, fields = {}, transitionAssert) {
 }
 
 async function createRecord(Model, prefix, record) {
-  const saved = await new Model({ ...record, _id: idFor(prefix) }).save();
+  const saved = await new Model({ ...record, _id: record._id || idFor(prefix) }).save();
   return serialize(saved.toObject());
 }
 
@@ -131,18 +152,28 @@ async function audit({ entityType, entityId, action, actorUserId, actorRole, bef
 module.exports = {
   connect,
   mongoose,
+  resolveMongoUri,
+  shouldSeedFixtures,
   normalizeAnswer,
-  hashChallengeAnswer,
+  verifyChallengeAnswer,
 
   getUserByEmail: async email => serialize(await User.findOne({ email: email.toLowerCase().trim() }).lean()),
   getUserByStudentId: async id => serialize(await User.findOne({ studentId: String(id) }).lean()),
   createUser: user => createRecord(User, 'usr', { ...user, email: user.email.toLowerCase().trim() }),
 
-  getFoundItems: async ({ search, category, location, status, page = 1, limit = 24 } = {}) => {
+  getFoundItems: async ({ search, category, location, status, publicOnly = false, page = 1, limit = 24 } = {}) => {
     const filter = {};
     if (category && category !== 'all') filter.category = category.toLowerCase();
-    if (location && location !== 'all') filter.location = { $regex: location, $options: 'i' };
-    if (status && status !== 'all') filter.status = status;
+    if (location && location !== 'all') {
+      filter.location = { $regex: location.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+    }
+    if (publicOnly) filter.status = { $in: ['in_custody', 'at_reception'] };
+    if (status && status !== 'all') {
+      if (publicOnly && !['in_custody', 'at_reception'].includes(status)) {
+        return { items: [], total: 0, page: 1, limit: 24, locations: [] };
+      }
+      filter.status = status;
+    }
     if (search && search.trim()) filter.$text = { $search: search.trim() };
 
     const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
@@ -195,6 +226,8 @@ module.exports = {
   getLostItemById: id => findItem(LostItem, id),
   getLostItemsByStudentId: async studentId =>
     (await LostItem.find({ studentId: String(studentId) }).sort({ lostAt: -1, createdAt: -1 }).lean()).map(serialize),
+  getLostItemsByUserId: async userId =>
+    (await LostItem.find({ userId: String(userId) }).sort({ lostAt: -1, createdAt: -1 }).lean()).map(serialize),
   getLostItemsPage: async ({ studentId, status, page = 1, limit = 24 } = {}) => {
     const filter = {};
     if (studentId) filter.studentId = String(studentId);
@@ -217,13 +250,15 @@ module.exports = {
 
   getChallengeByItemId: async foundItemId =>
     serialize(await Challenge.findOne({ foundItemId: String(foundItemId) }).lean()),
-  createChallenge: challenge => {
-    const { answer, ...fields } = challenge;
-    const salt = challengeSalt();
+  createChallenge: async challenge => {
+    const fields = { ...challenge };
+    const answer = fields.answer;
+    delete fields.answer;
+    delete fields.answerNormalized;
+    const hashed = await createChallengeHash(answer);
     return createRecord(Challenge, 'chal', {
       ...fields,
-      answerSalt: salt,
-      answerHash: hashChallengeAnswer(answer, salt)
+      ...hashed
     });
   },
 
@@ -234,8 +269,10 @@ module.exports = {
   },
   getClaimsByStudentId: async studentId =>
     (await Claim.find({ studentId: String(studentId) }).sort({ createdAt: -1 }).lean()).map(serialize),
+  getClaimsByUserId: async userId =>
+    (await Claim.find({ userId: String(userId) }).sort({ createdAt: -1 }).lean()).map(serialize),
   searchClaims: async query => {
-    const q = String(query).trim();
+    const q = String(query).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 100);
     const claims = await Claim.find({
       $or: [
         { claimCode: { $regex: q, $options: 'i' } },
@@ -243,7 +280,7 @@ module.exports = {
         { qrPayload: { $regex: q, $options: 'i' } },
         { foundItemId: q }
       ]
-    }).sort({ createdAt: -1 }).lean();
+    }).sort({ createdAt: -1 }).limit(50).lean();
     if (claims.length === 0) return [];
     const foundIds = [...new Set(claims.map(claim => String(claim.foundItemId)))];
     const foundItems = await FoundItem.find({ _id: { $in: foundIds } }).lean();
@@ -252,44 +289,106 @@ module.exports = {
   },
   createClaim: async claim => {
     const code = claim.claimCode || claimCode();
+    const id = claim._id || idFor('claim');
+    const passExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const qrPayload = createClaimPass({
+      claimId: id,
+      userId: claim.userId,
+      foundItemId: claim.foundItemId,
+      expiresAt: passExpiresAt
+    });
     return createRecord(Claim, 'claim', {
       ...claim,
+      _id: id,
       claimCode: code,
       status: claim.status || 'pending_verification',
-      qrPayload: claim.qrPayload || `LOSTCONNECT:${code}:${claim.studentId}:${claim.foundItemId}`
+      qrPayload,
+      passExpiresAt,
+      activeClaimKey: `${claim.userId}:${claim.foundItemId}`
     });
   },
-  updateClaimStatus: (id, status) => updateStatus(Claim, id, status, { claimCode: true }, assertClaimTransition),
-  updateClaimHandover: async (claimId, officerNotes, officerBadge) => {
-    const key = String(claimId);
-    const claim = await Claim.findOne({ $or: [{ _id: key }, { claimCode: key }] }).lean();
-    if (!claim) return null;
-    assertClaimTransition(claim.status, 'handed_over');
-    const foundItem = await FoundItem.findOne({ _id: String(claim.foundItemId) }).lean();
-    if (foundItem && foundItem.status !== 'returned') {
-      assertFoundItemTransition(foundItem.status, 'returned');
+  updateClaimStatus: async (id, status) => {
+    const key = String(id);
+    const existing = await Claim.findOne({ $or: [{ _id: key }, { claimCode: key }] }).lean();
+    if (!existing) return null;
+    assertClaimTransition(existing.status, status);
+    const update = { $set: { status } };
+    if (['rejected', 'handed_over', 'cancelled', 'expired'].includes(status)) {
+      update.$unset = { activeClaimKey: 1 };
     }
-
+    return serialize(await Claim.findOneAndUpdate(
+      { $or: [{ _id: key }, { claimCode: key }], status: existing.status },
+      update,
+      { new: true, runValidators: true }
+    ).lean());
+  },
+  updateClaimHandover: async (claimId, officerNotes, officerBadge, actor) => {
+    const key = String(claimId);
     const handedOverAt = new Date();
-    await Claim.updateOne(
-      { $or: [{ _id: key }, { claimCode: key }], status: claim.status },
-      { $set: { status: 'handed_over', handedOverAt, officerNotes, officerBadge: officerBadge || 'SEC-ROOM104' } },
-      { runValidators: true }
-    );
-    await FoundItem.updateOne(
-      { _id: String(claim.foundItemId), status: { $ne: 'returned' } },
-      { $set: { status: 'returned' } },
-      { runValidators: true }
-    );
-    await audit({
-      entityType: 'custody',
-      entityId: String(claim._id),
-      action: 'claim_handed_over',
-      before: { claimStatus: claim.status, foundItemId: claim.foundItemId },
-      after: { claimStatus: 'handed_over', foundItemStatus: 'returned', handedOverAt },
-      metadata: { officerNotes, officerBadge: officerBadge || 'SEC-ROOM104' }
+    return mongoose.connection.transaction(async session => {
+      const claim = await Claim.findOne({
+        $or: [{ _id: key }, { claimCode: key }]
+      }).session(session);
+      if (!claim) return null;
+      if (!['approved', 'pre_approved_by_challenge'].includes(claim.status) ||
+          !claim.passVerifiedAt) {
+        throw new Error('Claim must be approved and its signed pass verified before handover.');
+      }
+      assertClaimTransition(claim.status, 'handed_over');
+      const foundItem = await FoundItem.findOne({ _id: String(claim.foundItemId) }).session(session);
+      if (!foundItem || !['in_custody', 'at_reception', 'claimed'].includes(foundItem.status)) {
+        throw new Error('Found item is not available for handover.');
+      }
+      assertFoundItemTransition(foundItem.status, 'returned');
+      const updatedClaim = await Claim.findOneAndUpdate(
+        {
+          _id: String(claim._id),
+          status: claim.status,
+          passVerifiedAt: { $ne: null }
+        },
+        {
+          $set: {
+            status: 'handed_over',
+            handedOverAt,
+            officerNotes,
+            officerBadge
+          },
+          $unset: { activeClaimKey: 1 }
+        },
+        { new: true, runValidators: true, session }
+      );
+      if (!updatedClaim) throw new Error('Claim changed before handover could be recorded.');
+      const updatedItem = await FoundItem.findOneAndUpdate(
+        { _id: String(foundItem._id), status: foundItem.status },
+        { $set: { status: 'returned' } },
+        { new: true, runValidators: true, session }
+      );
+      if (!updatedItem) throw new Error('Found item changed before handover could be recorded.');
+      await AuditLog.create([{
+        _id: idFor('audit'),
+        entityType: 'custody',
+        entityId: String(claim._id),
+        action: 'claim_handed_over',
+        actorUserId: String(actor.userId),
+        actorRole: actor.role,
+        before: {
+          claimStatus: claim.status,
+          foundItemStatus: foundItem.status
+        },
+        after: {
+          claimStatus: 'handed_over',
+          foundItemStatus: 'returned',
+          handedOverAt
+        },
+        metadata: {
+          officerNotes,
+          officerBadge,
+          physicalIdVerified: actor.physicalIdVerified === true
+        },
+        occurredAt: handedOverAt
+      }], { session });
+      return serialize(updatedClaim.toObject());
     });
-    return serialize(await Claim.findById(claim._id).lean());
   },
 
   getSecurityStats: async () => {

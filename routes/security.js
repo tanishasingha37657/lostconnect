@@ -7,15 +7,23 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../services/db');
+const { requireAuth, requireCsrf, requireRole } = require('../middleware/auth');
+const { validateRequest } = require('../middleware/validate');
+const {
+  claimReviewBody,
+  handoverBody,
+  idParams,
+  securityLookupQuery
+} = require('../middleware/schemas');
 
 // GET /api/security/claims/lookup?query=...
-router.get('/claims/lookup', async (req, res) => {
-  const { query } = req.query;
-
-  if (!query || query.trim() === '') {
-    return res.status(400).json({ error: 'Search query (Claim Code or Student ID) is required' });
-  }
-
+router.get(
+  '/claims/lookup',
+  requireAuth,
+  requireRole('security', 'admin'),
+  validateRequest({ query: securityLookupQuery }),
+  async (req, res) => {
+  const { query } = req.validated.query;
   const q = query.trim().toUpperCase();
   const searchMatches = await db.searchClaims(q);
 
@@ -55,22 +63,48 @@ router.get('/claims/lookup', async (req, res) => {
     total: enriched.length,
     claims: enriched
   });
-});
+  }
+);
+
+router.patch(
+  '/claims/:id/status',
+  requireAuth,
+  requireCsrf,
+  requireRole('security', 'admin'),
+  validateRequest({ params: idParams, body: claimReviewBody }),
+  async (req, res) => {
+    const id = req.validated.params.id;
+    const before = await db.getClaimById(id);
+    if (!before) return res.status(404).json({ error: 'Claim not found.' });
+    const updated = await db.updateClaimStatus(id, req.validated.body.status);
+    if (!updated) return res.status(409).json({ error: 'Claim status changed; reload and retry.' });
+    await db.audit({
+      entityType: 'claim',
+      entityId: before.id,
+      action: 'claim_reviewed',
+      actorUserId: req.user._id,
+      actorRole: req.user.role,
+      before: { status: before.status },
+      after: { status: updated.status }
+    });
+    return res.json({ success: true, claim: updated });
+  }
+);
 
 // PATCH /api/security/claims/:id/handover
-router.patch('/claims/:id/handover', async (req, res) => {
-  const { officerNotes, officerBadge, physicalIdVerified } = req.body;
-
-  if (!physicalIdVerified) {
-    return res.status(400).json({
-      error: 'Physical Student ID must be checked and confirmed before handover authorization.'
-    });
-  }
-
+router.patch(
+  '/claims/:id/handover',
+  requireAuth,
+  requireCsrf,
+  requireRole('security', 'admin'),
+  validateRequest({ params: idParams, body: handoverBody }),
+  async (req, res) => {
+  const { officerNotes } = req.validated.body;
   const claim = await db.updateClaimHandover(
-    req.params.id,
-    officerNotes || 'Physical Christ University Student ID checked and item handed over.',
-    officerBadge || 'SEC-ROOM104'
+    req.validated.params.id,
+    officerNotes || 'Physical campus ID checked and item handed over.',
+    req.user.badgeId || `ADMIN:${req.user._id}`,
+    { userId: req.user._id, role: req.user.role, physicalIdVerified: true }
   );
 
   if (!claim) {
@@ -82,10 +116,11 @@ router.patch('/claims/:id/handover', async (req, res) => {
     message: `Item custody handover successfully closed for claim ${claim.claimCode}. Item marked returned.`,
     claim
   });
-});
+  }
+);
 
 // GET /api/security/stats
-router.get('/stats', async (req, res) => {
+router.get('/stats', requireAuth, requireRole('security', 'admin'), async (req, res) => {
   const stats = await db.getSecurityStats();
 
   res.json({

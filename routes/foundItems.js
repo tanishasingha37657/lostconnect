@@ -1,193 +1,216 @@
-/**
- * routes/foundItems.js
- * Found Items Public Catalog & Intake Routes
- */
-
 const express = require('express');
 const router = express.Router();
 const db = require('../services/db');
+const { Challenge, FoundItem } = require('../services/models');
+const { requireAuth, requireCsrf, requireRole } = require('../middleware/auth');
+const { validateRequest } = require('../middleware/validate');
+const {
+  foundItemBody,
+  foundItemUpdateBody,
+  idParams,
+  pageQuery,
+  statusBody
+} = require('../middleware/schemas');
 const { sanitizeText } = require('../services/sanitizer');
-const { findMatches } = require('../services/matcher');
-const { sendMatchNotificationEmail } = require('../services/email');
 
-// GET /api/found-items (Search & Filter)
-router.get('/', async (req, res) => {
-  const { search, category, location, status, page, limit } = req.query;
-  const pageResult = await db.getFoundItems({ search, category, location, status, page, limit });
-  const items = pageResult.items;
-  const locations = pageResult.locations;
+const publicStatuses = new Set(['in_custody', 'at_reception']);
+const foundStatuses = new Set([
+  'pending_review',
+  'in_custody',
+  'at_reception',
+  'claimed',
+  'returned',
+  'expired',
+  'disposed'
+]);
 
-  // Hide internal answers for security, expose challenge flag
-  const safeItems = await Promise.all(items.map(async item => ({
-    ...item,
-    hasChallenge: !!(await db.getChallengeByItemId(item.id))
-  })));
+function publicItem(item, hasChallenge = false, challengePrompt = null) {
+  return {
+    id: item.id,
+    itemCode: item.itemCode,
+    title: item.title,
+    category: item.category,
+    location: item.location,
+    custodyLocation: item.custodyLocation,
+    status: item.status,
+    description: item.description,
+    photoUrl: item.photoUrl,
+    foundAt: item.foundAt,
+    date: item.date,
+    hasChallenge,
+    challengePrompt
+  };
+}
 
+router.get('/', validateRequest({ query: pageQuery }), async (req, res) => {
+  const { search, category, location, status, page, limit } = req.validated.query;
+  if (status && status !== 'all' && !publicStatuses.has(status)) {
+    return res.status(400).json({ error: 'Invalid public catalog status.' });
+  }
+  const result = await db.getFoundItems({
+    search,
+    category,
+    location,
+    status,
+    publicOnly: true,
+    page,
+    limit
+  });
+  const ids = result.items.map(item => item.id);
+  const challenges = ids.length
+    ? await Challenge.find({ foundItemId: { $in: ids } }).select('foundItemId prompt').lean()
+    : [];
+  const challengeByItemId = new Map(challenges.map(challenge => [
+    String(challenge.foundItemId),
+    challenge
+  ]));
   res.json({
     success: true,
-    total: pageResult.total,
-    locations,
-    items: safeItems,
-    page: pageResult.page,
-    limit: pageResult.limit
+    total: result.total,
+    locations: result.locations,
+    items: result.items.map(item => {
+      const challenge = challengeByItemId.get(item.id);
+      return publicItem(item, Boolean(challenge));
+    }),
+    page: result.page,
+    limit: result.limit
   });
 });
 
-// GET /api/found-items/:id
-router.get('/:id', async (req, res) => {
-  const item = await db.getFoundItemById(req.params.id);
-  if (!item) {
-    return res.status(404).json({ error: 'Found item not found' });
+router.get('/:id', validateRequest({ params: idParams }), async (req, res) => {
+  const item = await db.getFoundItemById(req.validated.params.id);
+  if (!item || !publicStatuses.has(item.status)) {
+    return res.status(404).json({ error: 'Found item not found.' });
   }
-
   const challenge = await db.getChallengeByItemId(item.id);
-
-  res.json({
+  return res.json({
     success: true,
-    item: {
-      ...item,
-      hasChallenge: !!challenge,
-      // Only expose the challenge question prompt, NEVER the answer
-      challengePrompt: challenge ? challenge.prompt : null
-    }
+    item: publicItem(item, Boolean(challenge), challenge ? challenge.prompt : null)
   });
 });
 
-// POST /api/found-items (Report Found Item)
-router.post('/', async (req, res) => {
-  const {
-    title,
-    category,
-    location,
-    custodyLocation,
-    description,
-    finderName,
-    finderPhone,
-    finderEmail,
-    photoUrl,
-    challengeQuestion,
-    challengeAnswer
-  } = req.body;
+router.post(
+  '/',
+  requireAuth,
+  requireCsrf,
+  requireRole('student', 'security', 'admin'),
+  validateRequest({ body: foundItemBody }),
+  async (req, res) => {
+    const body = req.validated.body;
+    const pii = sanitizeText(body.description);
+    const item = await db.createFoundItem({
+      title: body.title,
+      category: body.category,
+      location: body.location,
+      custodyLocation: body.custodyLocation || 'Central Security Desk (Room 104)',
+      description: pii.sanitized,
+      redactedPiiCount: pii.redactedCount,
+      finderUserId: String(req.user._id),
+      photoUrl: body.photoUrl || '',
+      status: req.user.role === 'student' ? 'pending_review' : 'in_custody'
+    });
 
-  if (!title || !category || !location || !description) {
-    return res.status(400).json({ error: 'Title, category, location, and description are required' });
-  }
-
-  // Automated PII Redaction on description before storing
-  const piiResult = sanitizeText(description);
-
-  const newItem = await db.createFoundItem({
-    title,
-    category,
-    location,
-    custodyLocation: custodyLocation || 'Central Security Desk (Room 104)',
-    date: 'Just now',
-    description: piiResult.sanitized,
-    rawDescriptionOriginal: piiResult.original,
-    redactedPiiCount: piiResult.redactedCount,
-    finderContact: {
-      name: finderName || 'Anonymous Campus Finder',
-      phone: finderPhone || '',
-      email: finderEmail || ''
-    },
-    photoUrl: photoUrl || '',
-    status: 'in_custody'
-  });
-
-  // If founder provided a Blind Ownership Challenge, register it
-  let registeredChallenge = null;
-  if (challengeQuestion && challengeAnswer) {
-    registeredChallenge = await db.createChallenge({
-      foundItemId: newItem.id,
-      prompt: challengeQuestion,
-      answer: challengeAnswer
+    let hasChallenge = false;
+    if (body.challengeQuestion) {
+      await db.createChallenge({
+        foundItemId: item.id,
+        prompt: body.challengeQuestion,
+        answer: body.challengeAnswer
+      });
+      hasChallenge = true;
+    }
+    return res.status(201).json({
+      success: true,
+      message: 'Found item report submitted.',
+      item: publicItem(item, hasChallenge),
+      piiSanitized: pii.redactedCount > 0
     });
   }
+);
 
-  // Cross-check in-process TF-IDF against active lost items
-  const activeLostItems = (await db.getAllLostItems()).filter(l => l.status === 'active');
-  const prospectiveMatches = [];
-  for (const lost of activeLostItems) {
-    const matches = findMatches(lost, [newItem]);
-    if (matches.length > 0 && matches[0].score >= 0.5) {
-      prospectiveMatches.push({
-        lostItemId: lost.id,
-        lostTitle: lost.title,
-        studentId: lost.studentId,
-        score: matches[0].score,
-        matchPercentage: matches[0].matchPercentage
-      });
+router.put(
+  '/:id',
+  requireAuth,
+  requireCsrf,
+  requireRole('security', 'admin'),
+  validateRequest({ params: idParams, body: foundItemUpdateBody }),
+  async (req, res) => {
+    const { id } = req.validated.params;
+    const body = req.validated.body;
+    const before = await FoundItem.findOne({ $or: [{ _id: id }, { itemCode: id }] }).lean();
+    if (!before) return res.status(404).json({ error: 'Found item not found.' });
+    const pii = sanitizeText(body.description);
+    const updated = await db.updateFoundItem(id, {
+      title: body.title,
+      category: body.category,
+      location: body.location,
+      custodyLocation: body.custodyLocation || 'Central Security Desk (Room 104)',
+      description: pii.sanitized,
+      redactedPiiCount: pii.redactedCount,
+      photoUrl: body.photoUrl || ''
+    });
+    await db.audit({
+      entityType: 'found_item',
+      entityId: before._id,
+      action: 'found_item_updated',
+      actorUserId: req.user._id,
+      actorRole: req.user.role,
+      before: { title: before.title, status: before.status },
+      after: { title: updated.title, status: updated.status }
+    });
+    return res.json({
+      success: true,
+      item: publicItem(updated),
+      piiSanitized: pii.redactedCount > 0
+    });
+  }
+);
 
-      // Dispatch automated match email to student who lost this item
-      sendMatchNotificationEmail({
-        recipientEmail: lost.contactEmail,
-        studentName: 'Student',
-        lostItem: lost,
-        matchedFoundItem: newItem,
-        matchScore: matches[0].score,
-        matchPercentage: matches[0].matchPercentage
-      }).catch(e => console.error('[Background Email Failed]:', e.message));
+router.delete(
+  '/:id',
+  requireAuth,
+  requireCsrf,
+  requireRole('admin'),
+  validateRequest({ params: idParams }),
+  async (req, res) => {
+    const item = await db.getFoundItemById(req.validated.params.id);
+    if (!item) return res.status(404).json({ error: 'Found item not found.' });
+    if (item.status !== 'disposed' && item.status !== 'returned') {
+      return res.status(409).json({ error: 'Only disposed or returned items can be removed.' });
     }
+    return res.status(405).json({
+      error: 'Permanent deletion is disabled; retain the record for audit and retention controls.'
+    });
   }
+);
 
-  res.status(201).json({
-    success: true,
-    message: 'Found item cataloged and deposited record generated',
-    item: newItem,
-    piiSanitized: piiResult.redactedCount > 0,
-    hasChallenge: !!registeredChallenge,
-    prospectiveLostMatchesFound: prospectiveMatches.length,
-    prospectiveMatches
-  });
-});
-
-// PUT /api/found-items/:id (Update a catalog item)
-router.put('/:id', async (req, res) => {
-  const { title, category, location, custodyLocation, description, photoUrl } = req.body;
-  if (!title || !category || !location || !description) {
-    return res.status(400).json({ error: 'Title, category, location, and description are required' });
+router.patch(
+  '/:id/status',
+  requireAuth,
+  requireCsrf,
+  requireRole('security', 'admin'),
+  validateRequest({ params: idParams, body: statusBody }),
+  async (req, res) => {
+    const { id } = req.validated.params;
+    const { status } = req.validated.body;
+    if (!foundStatuses.has(status)) {
+      return res.status(400).json({ error: 'Invalid found-item status.' });
+    }
+    const before = await db.getFoundItemById(id);
+    if (!before) return res.status(404).json({ error: 'Found item not found.' });
+    const updated = await db.updateFoundItemStatus(id, status);
+    if (!updated) return res.status(409).json({ error: 'Found-item status changed; reload and retry.' });
+    await db.audit({
+      entityType: 'found_item',
+      entityId: before.id,
+      action: 'found_item_status_changed',
+      actorUserId: req.user._id,
+      actorRole: req.user.role,
+      before: { status: before.status },
+      after: { status: updated.status }
+    });
+    return res.json({ success: true, item: publicItem(updated) });
   }
-
-  const piiResult = sanitizeText(description);
-  const item = await db.updateFoundItem(req.params.id, {
-    title,
-    category,
-    location,
-    custodyLocation: custodyLocation || 'Central Security Desk (Room 104)',
-    description: piiResult.sanitized,
-    rawDescriptionOriginal: piiResult.original,
-    redactedPiiCount: piiResult.redactedCount,
-    photoUrl: photoUrl || ''
-  });
-  if (!item) return res.status(404).json({ error: 'Found item not found' });
-
-  res.json({ success: true, item, piiSanitized: piiResult.redactedCount > 0 });
-});
-
-// DELETE /api/found-items/:id
-router.delete('/:id', async (req, res) => {
-  const item = await db.deleteFoundItem(req.params.id);
-  if (!item) return res.status(404).json({ error: 'Found item not found' });
-  res.json({ success: true, item });
-});
-
-// PATCH /api/found-items/:id/status
-router.patch('/:id/status', async (req, res) => {
-  const { status } = req.body;
-  if (!status) {
-    return res.status(400).json({ error: 'Status is required' });
-  }
-
-  const updated = await db.updateFoundItemStatus(req.params.id, status);
-  if (!updated) {
-    return res.status(404).json({ error: 'Found item not found' });
-  }
-
-  res.json({
-    success: true,
-    message: `Item status updated to ${status}`,
-    item: updated
-  });
-});
+);
 
 module.exports = router;

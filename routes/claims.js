@@ -1,158 +1,234 @@
-/**
- * routes/claims.js
- * Claim Submissions, Offline Claim Pass Generation & Blind Ownership Challenge
- */
-
 const express = require('express');
 const router = express.Router();
 const db = require('../services/db');
+const { Claim } = require('../services/models');
+const { requireAuth, requireCsrf, requireRole } = require('../middleware/auth');
+const { validateRequest } = require('../middleware/validate');
+const { challengeBody, claimBody, idParams, qrPassBody } = require('../middleware/schemas');
+const { normalizeAnswer } = require('../services/challengeAnswers');
+const { consumeChallengeAttempt, lockChallengeAttempt } = require('../services/challengeAttempts');
+const { verifyClaimPass } = require('../services/claimPass');
 
-/**
- * Helper to normalize challenge answers for fuzzy comparison
- */
-function normalizeAnswer(text) {
-  if (!text) return '';
-  return text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+const activeItemStatuses = new Set(['in_custody', 'at_reception', 'claimed']);
+const terminalClaimStatuses = new Set(['rejected', 'handed_over', 'cancelled', 'expired']);
+
+function isOwner(claim, user) {
+  return claim && String(claim.userId) === String(user._id);
 }
 
-// POST /api/claims (Submit Claim & Generate Offline Claim Pass)
-router.post('/', async (req, res) => {
-  const { foundItemId, claimantName, studentId, phone, proofDetails } = req.body;
-
-  if (!foundItemId || !claimantName || !proofDetails) {
-    return res.status(400).json({ error: 'foundItemId, claimantName, and proofDetails are required' });
-  }
-
-  const foundItem = await db.getFoundItemById(foundItemId);
-  if (!foundItem) {
-    return res.status(404).json({ error: 'Found item not found' });
-  }
-
-  const newClaim = await db.createClaim({
-    foundItemId,
-    foundItemTitle: foundItem.title,
-    custodyLocation: foundItem.custodyLocation,
-    claimantName,
-    studentId: studentId || '2600000',
-    phone: phone || '+91 98765 43210',
-    proofDetails,
-    status: 'pending_verification'
+async function createClaimForUser(req, foundItem, fields) {
+  const active = await Claim.exists({
+    userId: String(req.user._id),
+    foundItemId: foundItem.id,
+    status: { $nin: [...terminalClaimStatuses] }
   });
+  if (active) return { conflict: true };
+  try {
+    const claim = await db.createClaim({
+      ...fields,
+      foundItemId: foundItem.id,
+      foundItemTitle: foundItem.title,
+      custodyLocation: foundItem.custodyLocation,
+      claimantName: req.user.name,
+      studentId: req.user.studentId,
+      userId: String(req.user._id)
+    });
+    await db.audit({
+      entityType: 'claim',
+      entityId: claim.id,
+      action: 'claim_created',
+      actorUserId: req.user._id,
+      actorRole: req.user.role,
+      after: { foundItemId: foundItem.id, status: claim.status }
+    });
+    return { claim };
+  } catch (error) {
+    if (error && error.code === 11000) return { conflict: true };
+    throw error;
+  }
+}
 
-  res.status(201).json({
-    success: true,
-    message: `Claim request submitted for "${foundItem.title}". Offline pass generated!`,
-    claim: newClaim,
-    offlinePass: {
-      claimCode: newClaim.claimCode,
-      qrPayload: newClaim.qrPayload,
-      studentId: newClaim.studentId,
-      custodyDesk: foundItem.custodyLocation,
-      instructions: 'Take a screenshot of this Claim Pass. Present your Christ University ID card at Central Block, Room 104 for zero-network physical handover.'
+router.post(
+  '/',
+  requireAuth,
+  requireCsrf,
+  requireRole('student'),
+  validateRequest({ body: claimBody }),
+  async (req, res) => {
+    const foundItem = await db.getFoundItemById(req.validated.body.foundItemId);
+    if (!foundItem || !activeItemStatuses.has(foundItem.status)) {
+      return res.status(404).json({ error: 'Found item is not available for claims.' });
     }
-  });
-});
-
-// POST /api/claims/challenge/verify (Blind Ownership Challenge API)
-router.post('/challenge/verify', async (req, res) => {
-  const { foundItemId, claimantAnswer, claimantStudentId, claimantName } = req.body;
-
-  if (!foundItemId || !claimantAnswer) {
-    return res.status(400).json({ error: 'foundItemId and claimantAnswer are required' });
-  }
-
-  const challenge = await db.getChallengeByItemId(foundItemId);
-  if (!challenge) {
-    return res.status(404).json({
-      error: 'No blind challenge question registered for this item. Proceed with standard claim.'
+    const result = await createClaimForUser(req, foundItem, {
+      proofDetails: req.validated.body.proofDetails,
+      status: 'pending_verification'
+    });
+    if (result.conflict) {
+      return res.status(409).json({ error: 'You already have an active claim for this item.' });
+    }
+    return res.status(201).json({
+      success: true,
+      message: 'Claim submitted for security review.',
+      claim: {
+        id: result.claim.id,
+        foundItemTitle: result.claim.foundItemTitle,
+        status: result.claim.status
+      },
+      offlinePass: {
+        claimCode: result.claim.claimCode,
+        qrPayload: result.claim.qrPayload,
+        custodyDesk: result.claim.custodyLocation,
+        expiresAt: result.claim.passExpiresAt,
+        instructions: 'Present the signed pass and your campus ID to authorized security staff.'
+      }
     });
   }
+);
 
-  const item = await db.getFoundItemById(foundItemId);
-  const normalizedAttempt = normalizeAnswer(claimantAnswer);
-  let isMatch = false;
-
-  if (challenge.answerHash && challenge.answerSalt) {
-    isMatch = db.hashChallengeAnswer(claimantAnswer, challenge.answerSalt) === challenge.answerHash;
-  } else {
-    const normalizedTarget = normalizeAnswer(challenge.answerNormalized);
-    // Compatibility for records created before the standalone migration.
-    isMatch = normalizedAttempt === normalizedTarget ||
-      normalizedAttempt.includes(normalizedTarget) ||
-      normalizedTarget.includes(normalizedAttempt);
-  }
-
-  if (isMatch) {
-    // Automatically generate a pre-approved fast-pass claim
-    const fastClaim = await db.createClaim({
+router.post(
+  '/challenge/verify',
+  requireAuth,
+  requireCsrf,
+  requireRole('student'),
+  validateRequest({ body: challengeBody }),
+  async (req, res) => {
+    const { foundItemId, claimantAnswer } = req.validated.body;
+    const foundItem = await db.getFoundItemById(foundItemId);
+    if (!foundItem || !activeItemStatuses.has(foundItem.status)) {
+      return res.status(404).json({ error: 'Found item is not available for claims.' });
+    }
+    const challenge = await db.getChallengeByItemId(foundItemId);
+    if (!challenge) return res.status(404).json({ error: 'No challenge is available for this item.' });
+    if (normalizeAnswer(claimantAnswer).length < 3) {
+      return res.status(400).json({ error: 'Challenge answer must contain at least three meaningful characters.' });
+    }
+    const attempt = await consumeChallengeAttempt(
+      req.user._id,
       foundItemId,
-      foundItemTitle: item ? item.title : 'Campus Belonging',
-      custodyLocation: item ? item.custodyLocation : 'Central Security Desk',
-      claimantName: claimantName || 'Test Student',
-      studentId: claimantStudentId || '2600000',
-      proofDetails: `Verified via Blind Challenge: "${claimantAnswer}"`,
+      challenge.attemptsLimit || 5
+    );
+    if (!attempt.allowed) {
+      return res.status(429).json({ error: 'Challenge attempts are locked. Try again later.' });
+    }
+    const verified = challenge.answerHash
+      ? await db.verifyChallengeAnswer(claimantAnswer, challenge)
+      : Boolean(challenge.answerNormalized) &&
+        normalizeAnswer(challenge.answerNormalized) === normalizeAnswer(claimantAnswer);
+    if (!verified) {
+      await lockChallengeAttempt(attempt, challenge.attemptsLimit || 5);
+      return res.status(200).json({
+        success: false,
+        verified: false,
+        status: 'challenge_failed',
+        message: 'Answer did not match. You may submit a manual claim for security review.'
+      });
+    }
+    const result = await createClaimForUser(req, foundItem, {
+      proofDetails: 'Ownership challenge passed; awaiting security handover.',
       status: 'pre_approved_by_challenge',
       challengePassed: true
     });
-
+    if (result.conflict) {
+      return res.status(409).json({ error: 'You already have an active claim for this item.' });
+    }
     return res.json({
       success: true,
       verified: true,
-      confidence: 0.98,
-      status: 'pre_approved_by_challenge',
-      message: 'Blind Ownership Challenge passed! Your claim is pre-approved.',
-      claimCode: fastClaim.claimCode,
-      qrPayload: fastClaim.qrPayload,
-      pickupDesk: item ? item.custodyLocation : 'Central Block Room 104'
+      status: result.claim.status,
+      message: 'Challenge passed. Security staff must still verify your identity before handover.',
+      claimCode: result.claim.claimCode,
+      qrPayload: result.claim.qrPayload,
+      pickupDesk: result.claim.custodyLocation,
+      expiresAt: result.claim.passExpiresAt
     });
-  } else {
+  }
+);
+
+router.get(
+  '/my-claims',
+  requireAuth,
+  requireRole('student'),
+  async (req, res) => {
+    const claims = await db.getClaimsByUserId(req.user._id);
     return res.json({
-      success: false,
-      verified: false,
-      confidence: 0.15,
-      status: 'challenge_failed',
-      message: 'Challenge answer did not match. You can still submit manual proof details for security review.'
+      success: true,
+      total: claims.length,
+      claims: claims.map(claim => ({
+        id: claim.id,
+        foundItemTitle: claim.foundItemTitle,
+        claimCode: claim.claimCode,
+        status: claim.status,
+        createdAt: claim.createdAt,
+        passExpiresAt: claim.passExpiresAt
+      }))
     });
   }
-});
+);
 
-// GET /api/claims/:id/pass (Fetch Claim Pass details)
-router.get('/:id/pass', async (req, res) => {
-  const claim = await db.getClaimById(req.params.id);
-  if (!claim) {
-    return res.status(404).json({ error: 'Claim pass not found' });
-  }
-
-  const item = await db.getFoundItemById(claim.foundItemId);
-
-  res.json({
-    success: true,
-    pass: {
-      claimCode: claim.claimCode,
-      claimId: claim.id,
-      itemTitle: claim.foundItemTitle,
-      category: item ? item.category : 'Belonging',
-      locationFound: item ? item.location : 'Campus',
-      custodyDesk: claim.custodyLocation,
-      claimantName: claim.claimantName,
-      studentId: claim.studentId,
-      qrPayload: claim.qrPayload,
-      status: claim.status,
-      timestamp: claim.createdAt
+router.get(
+  '/:id/pass',
+  requireAuth,
+  validateRequest({ params: idParams }),
+  async (req, res) => {
+    const claim = await db.getClaimById(req.validated.params.id);
+    if (!claim || (!isOwner(claim, req.user) && !['security', 'admin'].includes(req.user.role))) {
+      return res.status(404).json({ error: 'Claim pass not found.' });
     }
-  });
-});
+    if (claim.passExpiresAt && new Date(claim.passExpiresAt) <= new Date()) {
+      return res.status(410).json({ error: 'Claim pass has expired.' });
+    }
+    return res.json({
+      success: true,
+      pass: {
+        claimCode: claim.claimCode,
+        claimId: claim.id,
+        itemTitle: claim.foundItemTitle,
+        custodyDesk: claim.custodyLocation,
+        claimantName: claim.claimantName,
+        studentId: claim.studentId,
+        qrPayload: claim.qrPayload,
+        status: claim.status,
+        expiresAt: claim.passExpiresAt
+      }
+    });
+  }
+);
 
-// GET /api/claims/my-claims
-router.get('/my-claims', async (req, res) => {
-  const studentId = req.query.studentId || '2600000';
-  const claims = await db.getClaimsByStudentId(studentId);
-
-  res.json({
-    success: true,
-    total: claims.length,
-    claims
-  });
-});
+router.post(
+  '/:id/verify-pass',
+  requireAuth,
+  requireCsrf,
+  requireRole('security', 'admin'),
+  validateRequest({ params: idParams, body: qrPassBody }),
+  async (req, res) => {
+    const token = req.validated.body.qrPayload;
+    const payload = verifyClaimPass(token);
+    if (!payload || payload.claimId !== req.validated.params.id) {
+      return res.status(400).json({ error: 'Claim pass is invalid or expired.' });
+    }
+    const claim = await db.getClaimById(req.validated.params.id);
+    if (!claim || claim.id !== payload.claimId ||
+        String(claim.userId) !== payload.userId ||
+        String(claim.foundItemId) !== payload.foundItemId ||
+        !['approved', 'pre_approved_by_challenge'].includes(claim.status)) {
+      return res.status(409).json({ error: 'Claim is not eligible for pass verification.' });
+    }
+    const updated = await Claim.findOneAndUpdate(
+      { _id: claim.id, status: claim.status, passExpiresAt: { $gt: new Date() } },
+      { $set: { passVerifiedAt: new Date(), passVerifiedBy: String(req.user._id) } },
+      { new: true, runValidators: true }
+    ).lean();
+    if (!updated) return res.status(409).json({ error: 'Claim changed or its pass expired.' });
+    await db.audit({
+      entityType: 'claim',
+      entityId: claim.id,
+      action: 'claim_pass_verified',
+      actorUserId: req.user._id,
+      actorRole: req.user.role,
+      after: { passVerifiedAt: updated.passVerifiedAt }
+    });
+    return res.json({ success: true, claimId: claim.id, passVerified: true });
+  }
+);
 
 module.exports = router;

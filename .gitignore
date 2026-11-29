@@ -31,3 +31,7 @@ data/lostconnect_db.json
 
 # Editor settings
 .vscode/
+
+# Backup
+lostconnect_backup.archive.gz
+*.archive.gz

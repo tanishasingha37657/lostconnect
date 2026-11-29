@@ -8,23 +8,30 @@
     "dev": "concurrently -k \"node server.js\" \"vite\"",
     "build": "vite build",
     "seed": "node scripts/seed.js",
-    "migrate:phase1": "node scripts/migrate-phase1.js --apply",
-    "migrate:phase1:dry": "node scripts/migrate-phase1.js"
+    "migrate:phase1": "node scripts/migrate-phase1.js",
+    "migrate:phase1:dry": "node scripts/migrate-phase1.js",
+    "migrate:phase1:apply": "node scripts/migrate-phase1.js --apply --confirm-db lostconnect_dev",
+    "api:smoke": "node scripts/run-api-smoke.js",
+    "test:migration-safety": "node --test test/migration-safety.test.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "@vitejs/plugin-react": "^6.2.1",
+    "bcryptjs": "^3.0.3",
     "concurrently": "^10.0.6",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.1.0",
     "mongoose": "^8.24.9",
     "multer": "^2.4.0",
     "nodemailer": "^10.0.10",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "vite": "^8.3.6"
+    "vite": "^8.3.6",
+    "zod": "^4.1.12"
   }
 }

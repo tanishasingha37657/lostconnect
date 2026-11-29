@@ -10,6 +10,13 @@ const { sendTestEmail, sendMatchNotificationEmail } = require('../services/email
 
 // POST /api/notifications/test-email
 router.post('/test-email', async (req, res) => {
+  if (process.env.NODE_ENV === 'test') {
+    return res.status(503).json({
+      success: false,
+      message: 'Email delivery is disabled in test mode.',
+      mode: 'test_mock'
+    });
+  }
   const { email } = req.body;
   const result = await sendTestEmail(email);
 

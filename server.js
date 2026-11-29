@@ -10,10 +10,20 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const {
+  SMOKE_CLEANUP_ORDER,
+  isExactSmokeMarker,
+  resolveServerListenOptions
+} = require('./scripts/run-api-smoke');
+const { authConfig } = require('./services/auth');
+
+authConfig();
 
 // Initialize app
 const app = express();
 const PORT = process.env.PORT || 8080;
+const listenOptions = resolveServerListenOptions(process.env);
+const isApiSmokeTest = listenOptions !== undefined;
 
 // Enable CORS and JSON parsing
 app.use(cors());
@@ -51,8 +61,133 @@ app.use('/api/items', sanitizerRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/notifications', notificationsRoutes);
 
+if (isApiSmokeTest) {
+  const {
+    FoundItem,
+    LostItem,
+    Challenge,
+    Claim,
+    Match,
+    Notification,
+    AuditLog
+  } = require('./services/models');
+
+  app.post('/api/__smoke_cleanup', async (req, res) => {
+    const token = process.env.API_SMOKE_READINESS_TOKEN;
+    if (req.get('x-api-smoke-readiness-token') !== token) {
+      return res.status(403).json({ error: 'Smoke cleanup token mismatch' });
+    }
+    const marker = typeof req.body.marker === 'string' ? req.body.marker : '';
+    const activeMarker = process.env.API_SMOKE_RUN_MARKER;
+    if (!isExactSmokeMarker(marker, activeMarker)) {
+      return res.status(400).json({ error: 'Invalid smoke run marker' });
+    }
+
+    const markerTag = `smoke-${marker}`;
+    const exactMarker = new RegExp(markerTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const completed = [];
+    try {
+      const foundItems = await FoundItem.find({
+        $or: [{ title: exactMarker }, { description: exactMarker }]
+      }).select({ _id: 1 }).lean();
+      const lostItems = await LostItem.find({
+        $or: [{ title: exactMarker }, { description: exactMarker }]
+      }).select({ _id: 1 }).lean();
+      const foundIds = foundItems.map(item => String(item._id));
+      const lostIds = lostItems.map(item => String(item._id));
+
+      const challenges = await Challenge.find(
+        foundIds.length
+          ? { foundItemId: { $in: foundIds }, prompt: exactMarker }
+          : { _id: { $in: [] } }
+      ).select({ _id: 1 }).lean();
+      const challengeIds = challenges.map(item => String(item._id));
+
+      const claims = await Claim.find({
+        $or: [
+          foundIds.length ? { foundItemId: { $in: foundIds }, claimantName: exactMarker } : { _id: { $in: [] } },
+          { proofDetails: exactMarker },
+          { claimantName: exactMarker },
+          { studentId: `smoke-${marker}` }
+        ]
+      }).select({ _id: 1 }).lean();
+      const claimIds = claims.map(item => String(item._id));
+
+      const deleteSteps = [
+        ['notifications', async () => Notification.deleteMany({
+          $or: [
+            { subject: exactMarker },
+            { body: exactMarker }
+          ]
+        })],
+        ['challenges', async () => foundIds.length
+          ? Challenge.deleteMany({ foundItemId: { $in: foundIds }, prompt: exactMarker })
+          : { deletedCount: 0 }],
+        ['matches', async () => Match.deleteMany({
+          $or: [
+            foundIds.length ? { foundItemId: { $in: foundIds } } : { _id: { $in: [] } },
+            lostIds.length ? { lostItemId: { $in: lostIds } } : { _id: { $in: [] } }
+          ]
+        })],
+        ['auditLogs', async () => claimIds.length || foundIds.length || lostIds.length
+          ? AuditLog.deleteMany({
+              $or: [
+                claimIds.length ? { entityId: { $in: claimIds }, 'metadata.officerNotes': exactMarker } : { _id: { $in: [] } },
+                foundIds.length ? { entityId: { $in: foundIds } } : { _id: { $in: [] } },
+                lostIds.length ? { entityId: { $in: lostIds } } : { _id: { $in: [] } }
+              ]
+            })
+          : { deletedCount: 0 }],
+        ['claims', async () => Claim.deleteMany({
+          $or: [
+            claimIds.length ? { _id: { $in: claimIds } } : { _id: { $in: [] } },
+            { proofDetails: exactMarker },
+            { claimantName: exactMarker },
+            { studentId: `smoke-${marker}` }
+          ]
+        })],
+        ['lostItems', async () => lostIds.length
+          ? LostItem.deleteMany({ _id: { $in: lostIds }, $or: [{ title: exactMarker }, { description: exactMarker }] })
+          : { deletedCount: 0 }],
+        ['foundItems', async () => foundIds.length
+          ? FoundItem.deleteMany({ _id: { $in: foundIds }, $or: [{ title: exactMarker }, { description: exactMarker }] })
+          : { deletedCount: 0 }]
+      ];
+
+      const deleted = {};
+      for (const [name, operation] of deleteSteps) {
+        const result = await operation();
+        deleted[name] = result.deletedCount || 0;
+        completed.push(name);
+      }
+      return res.json({
+        success: true,
+        marker: markerTag,
+        cleaned: true,
+        completed,
+        deleted
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        cleaned: false,
+        marker: markerTag,
+        completed,
+        recordsMayRemain: true,
+        error: 'Smoke cleanup stopped after a database deletion failure.'
+      });
+    }
+  });
+}
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
+  const readinessToken = process.env.NODE_ENV === 'test'
+    ? process.env.API_SMOKE_READINESS_TOKEN
+    : null;
+  if (readinessToken && req.get('x-api-smoke-readiness-token') === readinessToken) {
+    res.setHeader('x-api-smoke-readiness-token', readinessToken);
+  }
   res.json({
     status: 'online',
     portal: 'LostConnect - Christ University',
@@ -83,7 +218,10 @@ app.use((err, req, res, next) => {
 // Connect and seed before accepting requests so API handlers never run without a database.
 require('./services/db').connect()
   .then(() => {
-    app.listen(PORT, () => {
+    const server = listenOptions
+      ? app.listen(PORT, listenOptions.host, () => {})
+      : app.listen(PORT, () => {});
+    server.on('listening', () => {
       console.log(`====================================================`);
       console.log(`  LostConnect Full-Stack Server is running!`);
       console.log(`  Portal URL:       http://localhost:${PORT}/`);

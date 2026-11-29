@@ -1,18 +1,22 @@
 /**
  * services/email.js
  * Third-Party Email Notification Service for LostConnect
- * Integrates with Gmail SMTP (with automatic Ethereal test inbox fallback for evaluations/dev).
+ * Integrates with Gmail SMTP; test mode is always a local no-op transport.
  */
 
 const nodemailer = require('nodemailer');
 
 let cachedTransporter = null;
-let isEthereal = false;
 
 /**
  * Initializes or retrieves the active Nodemailer transporter
  */
 async function getTransporter() {
+  if (process.env.NODE_ENV === 'test') {
+    return {
+      sendMail: async () => ({ messageId: 'lostconnect-test-email-suppressed' })
+    };
+  }
   if (cachedTransporter) return cachedTransporter;
 
   const gmailUser = process.env.GMAIL_USER;
@@ -27,22 +31,9 @@ async function getTransporter() {
         pass: gmailPass
       }
     });
-    isEthereal = false;
-    console.log(`[Email Service] Configured with real Gmail account: ${gmailUser}`);
+    console.log('[Email Service] Configured with Gmail SMTP.');
   } else {
-    // Development / Viva Demo Mode: Zero-config Ethereal account
-    const testAccount = await nodemailer.createTestAccount();
-    cachedTransporter = nodemailer.createTransport({
-      host: 'smtp.ethereal.email',
-      port: 587,
-      secure: false,
-      auth: {
-        user: testAccount.user,
-        pass: testAccount.pass
-      }
-    });
-    isEthereal = true;
-    console.log('[Email Service] Running in demo mode (Ethereal test inbox active with live preview URLs).');
+    throw new Error('GMAIL_USER and GMAIL_APP_PASS are required for email delivery outside test mode.');
   }
 
   return cachedTransporter;
@@ -162,18 +153,13 @@ async function sendMatchNotificationEmail({
     };
 
     const info = await transporter.sendMail(mailOptions);
-    const previewUrl = isEthereal ? nodemailer.getTestMessageUrl(info) : null;
-
-    console.log(`[Email Dispatched] To: ${to} | Subject: "${mailOptions.subject}"`);
-    if (previewUrl) {
-      console.log(`[Email Preview Link (Click to view)] 👉 ${previewUrl}`);
-    }
+    const previewUrl = null;
 
     return {
       success: true,
       messageId: info.messageId,
       previewUrl,
-      mode: isEthereal ? 'ethereal_preview' : 'gmail_smtp',
+      mode: process.env.NODE_ENV === 'test' ? 'test_mock' : 'gmail_smtp',
       recipient: to
     };
   } catch (err) {
@@ -208,7 +194,26 @@ async function sendTestEmail(targetEmail) {
   });
 }
 
+async function sendTransactionalEmail({ recipientEmail, subject, text }) {
+  const transporter = await getTransporter();
+  const fromAddress = process.env.GMAIL_USER ||
+    '"LostConnect Campus Desk" <notifications@lostconnect.christuniversity.in>';
+  const info = await transporter.sendMail({
+    from: fromAddress,
+    to: recipientEmail,
+    subject,
+    text
+  });
+  return {
+    messageId: info.messageId,
+    previewUrl: null,
+    mode: process.env.NODE_ENV === 'test' ? 'test_mock' : 'gmail_smtp'
+  };
+}
+
 module.exports = {
+  getTransporter,
+  sendTransactionalEmail,
   sendMatchNotificationEmail,
   sendTestEmail
 };
