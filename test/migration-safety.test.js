@@ -3,7 +3,6 @@ const crypto = require('node:crypto');
 const EventEmitter = require('node:events');
 const http = require('node:http');
 const test = require('node:test');
-const nodemailer = require('nodemailer');
 const { Challenge } = require('../services/models');
 const {
   authConfig,
@@ -83,8 +82,8 @@ test('shared authentication configuration, password hashing, and signed token va
     CLAIM_PASS_SECRET: 'test-claim-secret-with-more-than-thirty-two-bytes',
     ALLOWED_EMAIL_DOMAINS: 'christuniversity.in,christuniversity.edu,*.christuniversity.in',
     APP_BASE_URL: 'http://localhost:5173',
-    GMAIL_USER: 'dev@example.invalid',
-    GMAIL_APP_PASS: 'test-only-password'
+    RESEND_API_KEY: 're_test_key',
+    EMAIL_FROM: 'LostConnect <no-reply@example.invalid>'
   };
   assert.deepEqual(authConfig(environment).domains, [
     'christuniversity.in',
@@ -141,9 +140,9 @@ test('shared authentication configuration, password hashing, and signed token va
   }), /HTTP\(S\) URL/);
   assert.throws(() => authConfig({
     ...environment,
-    GMAIL_USER: '',
-    GMAIL_APP_PASS: ''
-  }), /GMAIL_USER and GMAIL_APP_PASS/);
+    RESEND_API_KEY: '',
+    EMAIL_FROM: ''
+  }), /RESEND_API_KEY and EMAIL_FROM/);
   assert.throws(() => authConfig({
     ...environment,
     NODE_ENV: 'staging'
@@ -189,8 +188,8 @@ test('concurrent refresh rotation loses safely when the stored hash changes', as
     CLAIM_PASS_SECRET: process.env.CLAIM_PASS_SECRET,
     ALLOWED_EMAIL_DOMAINS: process.env.ALLOWED_EMAIL_DOMAINS,
     APP_BASE_URL: process.env.APP_BASE_URL,
-    GMAIL_USER: process.env.GMAIL_USER,
-    GMAIL_APP_PASS: process.env.GMAIL_APP_PASS
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM
   };
   process.env.NODE_ENV = 'test';
   process.env.AUTH_TOKEN_SECRET = 'test-secret-with-more-than-thirty-two-bytes';
@@ -565,26 +564,21 @@ test('cleanup requires exact marker and has explicit ordered failure reporting',
   }
 });
 
-test('test-mode email transport and test-email route cannot send externally', async () => {
+test('test-mode email service and test-email route cannot call Resend', async () => {
   const previousEnvironment = {
     NODE_ENV: process.env.NODE_ENV,
-    GMAIL_USER: process.env.GMAIL_USER,
-    GMAIL_APP_PASS: process.env.GMAIL_APP_PASS
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM
   };
-  const originalCreateTransport = nodemailer.createTransport;
-  const originalCreateTestAccount = nodemailer.createTestAccount;
-  let externalTransportCalls = 0;
+  const originalFetch = global.fetch;
+  let externalFetchCalls = 0;
   try {
     process.env.NODE_ENV = 'test';
-    process.env.GMAIL_USER = 'smtp-user@example.invalid';
-    process.env.GMAIL_APP_PASS = 'test-only-password';
-    nodemailer.createTransport = () => {
-      externalTransportCalls += 1;
-      throw new Error('External transport must not be constructed in test mode');
-    };
-    nodemailer.createTestAccount = async () => {
-      externalTransportCalls += 1;
-      throw new Error('Ethereal must not be contacted in test mode');
+    process.env.RESEND_API_KEY = 're_test_key';
+    process.env.EMAIL_FROM = 'LostConnect <no-reply@example.invalid>';
+    global.fetch = async () => {
+      externalFetchCalls += 1;
+      throw new Error('External email API must not be called in test mode');
     };
 
     const result = await emailService.sendTestEmail('smoke@example.invalid');
@@ -614,13 +608,74 @@ test('test-mode email transport and test-email route cannot send externally', as
     assert.equal(responseBody.mode, 'test_mock');
 
     process.env.NODE_ENV = 'development';
-    delete process.env.GMAIL_USER;
-    delete process.env.GMAIL_APP_PASS;
-    await assert.rejects(emailService.getTransporter(), /required for email delivery/);
-    assert.equal(externalTransportCalls, 0);
+    delete process.env.RESEND_API_KEY;
+    delete process.env.EMAIL_FROM;
+    await assert.rejects(emailService.sendTransactionalEmail({
+      recipientEmail: 'smoke@example.invalid',
+      subject: 'Test',
+      text: 'Test'
+    }), /RESEND_API_KEY and EMAIL_FROM are required for email delivery/);
+    assert.equal(externalFetchCalls, 0);
   } finally {
-    nodemailer.createTransport = originalCreateTransport;
-    nodemailer.createTestAccount = originalCreateTestAccount;
+    global.fetch = originalFetch;
+    for (const [key, value] of Object.entries(previousEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('Resend email API uses HTTPS and surfaces provider failures', async () => {
+  const previousEnvironment = {
+    NODE_ENV: process.env.NODE_ENV,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM
+  };
+  const originalFetch = global.fetch;
+  let capturedUrl;
+  let capturedOptions;
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.RESEND_API_KEY = 're_test_key';
+    process.env.EMAIL_FROM = 'LostConnect <no-reply@example.invalid>';
+    global.fetch = async (url, options) => {
+      capturedUrl = url;
+      capturedOptions = options;
+      return { ok: true, status: 200, json: async () => ({ id: 're_test_message' }) };
+    };
+
+    const sent = await emailService.sendTransactionalEmail({
+      recipientEmail: 'student@example.invalid',
+      subject: 'Verify account',
+      text: 'Open the verification link.'
+    });
+    assert.equal(capturedUrl, 'https://api.resend.com/emails');
+    assert.equal(capturedOptions.method, 'POST');
+    assert.equal(capturedOptions.headers.Authorization, 'Bearer re_test_key');
+    assert.deepEqual(JSON.parse(capturedOptions.body), {
+      from: 'LostConnect <no-reply@example.invalid>',
+      to: ['student@example.invalid'],
+      subject: 'Verify account',
+      text: 'Open the verification link.'
+    });
+    assert.equal(sent.messageId, 're_test_message');
+    assert.equal(sent.mode, 'resend_api');
+
+    global.fetch = async () => ({
+      ok: false,
+      status: 422,
+      json: async () => ({ message: 'Invalid sender.' })
+    });
+    await assert.rejects(
+      emailService.sendTransactionalEmail({
+        recipientEmail: 'student@example.invalid',
+        subject: 'Verify account',
+        text: 'Open the verification link.'
+      }),
+      error => error.code === 'ERESEND' && error.responseCode === 422
+    );
+  } finally {
+    global.fetch = originalFetch;
     for (const [key, value] of Object.entries(previousEnvironment)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

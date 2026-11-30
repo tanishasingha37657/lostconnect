@@ -28,7 +28,6 @@
     "helmet": "^8.1.0",
     "mongoose": "^8.24.9",
     "multer": "^2.4.0",
-    "nodemailer": "^10.0.10",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "vite": "^8.3.6",

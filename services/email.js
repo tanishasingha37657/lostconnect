@@ -1,52 +1,88 @@
 /**
  * services/email.js
  * Third-Party Email Notification Service for LostConnect
- * Integrates with Gmail SMTP; test mode is always a local no-op transport.
+ * Integrates with Resend's HTTPS API; test mode is always a local no-op transport.
  */
 
-const nodemailer = require('nodemailer');
+const RESEND_API_URL = 'https://api.resend.com/emails';
+const EMAIL_REQUEST_TIMEOUT_MS = 10000;
 
-let cachedTransporter = null;
-
-/**
- * Initializes or retrieves the active Nodemailer transporter
- */
-async function getTransporter() {
+async function sendEmail({ recipientEmail, subject, text, html }) {
   if (process.env.NODE_ENV === 'test') {
     return {
-      sendMail: async () => ({ messageId: 'lostconnect-test-email-suppressed' })
+      messageId: 'lostconnect-test-email-suppressed',
+      previewUrl: null,
+      mode: 'test_mock'
     };
   }
-  if (cachedTransporter) return cachedTransporter;
 
-  const gmailUser = process.env.GMAIL_USER;
-  const gmailPass = process.env.GMAIL_APP_PASS;
-
-  if (gmailUser && gmailPass) {
-    // Production / Real Gmail Mode
-    cachedTransporter = nodemailer.createTransport({
-      service: 'gmail',
-      dnsTimeout: 10000,
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 15000,
-      auth: {
-        user: gmailUser,
-        pass: gmailPass
-      }
-    });
-    console.log('[Email Service] Configured with Gmail SMTP.');
-  } else {
-    throw new Error('GMAIL_USER and GMAIL_APP_PASS are required for email delivery outside test mode.');
+  const apiKey = process.env.RESEND_API_KEY;
+  const from = process.env.EMAIL_FROM;
+  if (!apiKey || !from) {
+    throw new Error('RESEND_API_KEY and EMAIL_FROM are required for email delivery outside test mode.');
   }
 
-  return cachedTransporter;
+  let response;
+  try {
+    response = await fetch(RESEND_API_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from,
+        to: [recipientEmail],
+        subject,
+        text,
+        ...(html ? { html } : {})
+      }),
+      signal: AbortSignal.timeout(EMAIL_REQUEST_TIMEOUT_MS)
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      const timeoutError = new Error('Resend email API request timed out.');
+      timeoutError.code = 'ETIMEDOUT';
+      timeoutError.command = 'HTTPS';
+      throw timeoutError;
+    }
+    throw error;
+  }
+
+  let result = {};
+  try {
+    const body = await response.json();
+    if (body && typeof body === 'object') result = body;
+  } catch {
+    if (response.ok) throw new Error('Resend email API returned an invalid response.');
+  }
+  if (!response.ok) {
+    const error = new Error(
+      typeof result.message === 'string'
+        ? result.message
+        : `Resend email API rejected the request with status ${response.status}.`
+    );
+    error.code = 'ERESEND';
+    error.responseCode = response.status;
+    error.command = 'HTTPS';
+    throw error;
+  }
+  if (typeof result.id !== 'string' || !result.id) {
+    throw new Error('Resend email API returned no message ID.');
+  }
+
+  return {
+    messageId: result.id,
+    previewUrl: null,
+    mode: 'resend_api'
+  };
 }
 
 /**
  * Generates branded HTML email for a strong potential match
  */
 function buildMatchEmailHTML({ studentName, lostItem, matchedFoundItem, matchPercentage }) {
+  const appBaseUrl = process.env.APP_BASE_URL || 'http://localhost:5173';
   return `
   <!DOCTYPE html>
   <html>
@@ -110,7 +146,7 @@ function buildMatchEmailHTML({ studentName, lostItem, matchedFoundItem, matchPer
           <strong>Next Steps:</strong> Visit <strong>Central Block, Ground Floor, Room 104</strong> or click below to review the claim pass and verify proof of ownership.
         </p>
 
-        <a href="http://localhost:8080/#my-reports" class="btn">View &amp; Claim Item on LostConnect</a>
+        <a href="${appBaseUrl}/#my-reports" class="btn">View &amp; Claim Item on LostConnect</a>
       </div>
       <div class="footer">
         LostConnect &bull; Automated Campus Recovery System &bull; Christ (Deemed to be University)<br>
@@ -136,8 +172,6 @@ async function sendMatchNotificationEmail({
   matchPercentage
 }) {
   try {
-    const transporter = await getTransporter();
-    const fromAddress = process.env.GMAIL_USER || '"LostConnect Campus Desk" <notifications@lostconnect.christuniversity.in>';
     const to = recipientEmail || 'test.student@example.com';
     const pct = matchPercentage || `${Math.round(matchScore * 100)}%`;
 
@@ -148,22 +182,16 @@ async function sendMatchNotificationEmail({
       matchPercentage: pct
     });
 
-    const mailOptions = {
-      from: fromAddress,
-      to,
+    const result = await sendEmail({
+      recipientEmail: to,
       subject: `[LostConnect Alert] Potential Match Found for Your ${lostItem.title} (${pct} Match)`,
       text: `Great news! We found a potential match (${pct}) for your lost item "${lostItem.title}". It is currently held at ${matchedFoundItem.custodyLocation || matchedFoundItem.location}. Visit Central Block Room 104 to claim it.`,
       html: htmlContent
-    };
-
-    const info = await transporter.sendMail(mailOptions);
-    const previewUrl = null;
+    });
 
     return {
       success: true,
-      messageId: info.messageId,
-      previewUrl,
-      mode: process.env.NODE_ENV === 'test' ? 'test_mock' : 'gmail_smtp',
+      ...result,
       recipient: to
     };
   } catch (err) {
@@ -199,24 +227,10 @@ async function sendTestEmail(targetEmail) {
 }
 
 async function sendTransactionalEmail({ recipientEmail, subject, text }) {
-  const transporter = await getTransporter();
-  const fromAddress = process.env.GMAIL_USER ||
-    '"LostConnect Campus Desk" <notifications@lostconnect.christuniversity.in>';
-  const info = await transporter.sendMail({
-    from: fromAddress,
-    to: recipientEmail,
-    subject,
-    text
-  });
-  return {
-    messageId: info.messageId,
-    previewUrl: null,
-    mode: process.env.NODE_ENV === 'test' ? 'test_mock' : 'gmail_smtp'
-  };
+  return sendEmail({ recipientEmail, subject, text });
 }
 
 module.exports = {
-  getTransporter,
   sendTransactionalEmail,
   sendMatchNotificationEmail,
   sendTestEmail
