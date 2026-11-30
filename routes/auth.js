@@ -132,8 +132,13 @@ async function sendAccountEmail(email, subject, url) {
       text: `Use this link within the allowed time to continue: ${url}`
     });
     return true;
-  } catch {
-    console.error('[Auth] Account email delivery failed.');
+  } catch (error) {
+    console.error('[Auth] Account email delivery failed.', {
+      name: error instanceof Error ? error.name : 'UnknownError',
+      code: error && typeof error === 'object' ? error.code : undefined,
+      responseCode: error && typeof error === 'object' ? error.responseCode : undefined,
+      command: error && typeof error === 'object' ? error.command : undefined
+    });
     return false;
   }
 }
