@@ -325,7 +325,8 @@ module.exports = {
   updateClaimHandover: async (claimId, officerNotes, officerBadge, actor) => {
     const key = String(claimId);
     const handedOverAt = new Date();
-    return mongoose.connection.transaction(async session => {
+    const topologyType = mongoose.connection.client?.topology?.description?.type;
+    const executeHandover = async session => {
       const claim = await Claim.findOne({
         $or: [{ _id: key }, { claimCode: key }]
       }).session(session);
@@ -388,6 +389,55 @@ module.exports = {
         occurredAt: handedOverAt
       }], { session });
       return serialize(updatedClaim.toObject());
+    };
+    if (topologyType === 'Single') {
+      const claim = await Claim.findOne({ $or: [{ _id: key }, { claimCode: key }] });
+      if (!claim) return null;
+      if (!['approved', 'pre_approved_by_challenge'].includes(claim.status) ||
+          !claim.passVerifiedAt) {
+        throw new Error('Claim must be approved and its signed pass verified before handover.');
+      }
+      assertClaimTransition(claim.status, 'handed_over');
+      const foundItem = await FoundItem.findOne({ _id: String(claim.foundItemId) });
+      if (!foundItem || !['in_custody', 'at_reception', 'claimed'].includes(foundItem.status)) {
+        throw new Error('Found item is not available for handover.');
+      }
+      assertFoundItemTransition(foundItem.status, 'returned');
+      const updatedClaim = await Claim.findOneAndUpdate(
+        { _id: String(claim._id), status: claim.status, passVerifiedAt: { $ne: null } },
+        {
+          $set: { status: 'handed_over', handedOverAt, officerNotes, officerBadge },
+          $unset: { activeClaimKey: 1 }
+        },
+        { new: true, runValidators: true }
+      );
+      if (!updatedClaim) throw new Error('Claim changed before handover could be recorded.');
+      const updatedItem = await FoundItem.findOneAndUpdate(
+        { _id: String(foundItem._id), status: foundItem.status },
+        { $set: { status: 'returned' } },
+        { new: true, runValidators: true }
+      );
+      if (!updatedItem) throw new Error('Found item changed before handover could be recorded.');
+      await AuditLog.create({
+        _id: idFor('audit'),
+        entityType: 'custody',
+        entityId: String(claim._id),
+        action: 'claim_handed_over',
+        actorUserId: String(actor.userId),
+        actorRole: actor.role,
+        before: { claimStatus: claim.status, foundItemStatus: foundItem.status },
+        after: { claimStatus: 'handed_over', foundItemStatus: 'returned', handedOverAt },
+        metadata: {
+          officerNotes,
+          officerBadge,
+          physicalIdVerified: actor.physicalIdVerified === true
+        },
+        occurredAt: handedOverAt
+      });
+      return serialize(updatedClaim.toObject());
+    }
+    return mongoose.connection.transaction(async session => {
+      return executeHandover(session);
     });
   },
 

@@ -69,7 +69,9 @@ if (isApiSmokeTest) {
     Claim,
     Match,
     Notification,
-    AuditLog
+    AuditLog,
+    User,
+    Session
   } = require('./services/models');
 
   app.post('/api/__smoke_cleanup', async (req, res) => {
@@ -151,7 +153,26 @@ if (isApiSmokeTest) {
           : { deletedCount: 0 }],
         ['foundItems', async () => foundIds.length
           ? FoundItem.deleteMany({ _id: { $in: foundIds }, $or: [{ title: exactMarker }, { description: exactMarker }] })
-          : { deletedCount: 0 }]
+          : { deletedCount: 0 }],
+        ['sessions', async () => {
+          const smokeUsers = await User.find({
+            email: {
+              $in: [
+                `smoke-${marker}@christuniversity.in`,
+                `smoke-security-${marker}@christuniversity.in`
+              ]
+            }
+          }).select({ _id: 1 }).lean();
+          return smokeUsers.length
+            ? Session.deleteMany({ userId: { $in: smokeUsers.map(user => String(user._id)) } })
+            : { deletedCount: 0 };
+        }],
+        ['users', async () => User.deleteMany({
+          $or: [
+            { email: `smoke-${marker}@christuniversity.in`, studentId: `smoke-${marker}` },
+            { email: `smoke-security-${marker}@christuniversity.in` }
+          ]
+        })]
       ];
 
       const deleted = {};
