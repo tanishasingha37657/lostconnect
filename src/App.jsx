@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import campusPhoto from '../christ.jpg';
+import universityLogo from '../logo.png';
 import './App.css';
+import './landing.css';
 
 const categories = [
   ['electronics', 'Electronics'],
@@ -11,13 +14,17 @@ const categories = [
 ];
 
 const categoryIcons = {
-  electronics: '🎧',
-  documents: '🪪',
-  accessories: '🎒',
-  keys: '🔑',
-  academic: '📚',
-  bags: '👜',
+  electronics: <><path d="M4 15v-3a8 8 0 0 1 16 0v3" /><rect x="3" y="14" width="4.5" height="7" rx="2" /><rect x="16.5" y="14" width="4.5" height="7" rx="2" /></>,
+  documents: <><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></>,
+  accessories: <><path d="M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6" /><path d="M5 8h14l1 12H4L5 8Z" /><path d="M9 11v2m6-2v2" /></>,
+  keys: <><circle cx="8" cy="15" r="5" /><path d="m11.5 11.5 8.5-8.5M16 7l3 3M18 5l2 2" /></>,
+  academic: <><rect x="5" y="2.5" width="14" height="19" rx="2" /><path d="M8 6h8v3H8zM8.5 13h.01M12 13h.01M15.5 13h.01M8.5 17h.01M12 17h.01M15.5 17h.01" /></>,
+  bags: <><path d="M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6" /><rect x="4" y="6" width="16" height="15" rx="2" /><path d="M4 12h16M10 12v2h4v-2" /></>,
 };
+
+function CategoryIcon({ category }) {
+  return <svg className="item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{categoryIcons[category] || categoryIcons.accessories}</svg>;
+}
 
 function readCsrfCookie() {
   const cookie = document.cookie.split(';').map(part => part.trim())
@@ -233,6 +240,25 @@ function App() {
   }, []);
 
   const visibleItems = useMemo(() => items.filter(item => item.status !== 'returned'), [items]);
+
+  useEffect(() => {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion || !('IntersectionObserver' in window)) return undefined;
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -32px 0px' });
+    document.documentElement.classList.add('motion-ready');
+    document.querySelectorAll('.reveal:not(.is-visible)').forEach(element => observer.observe(element));
+    return () => {
+      observer.disconnect();
+      document.documentElement.classList.remove('motion-ready');
+    };
+  }, [visibleItems, reports, claims, user, loading]);
 
   function showModal(name) {
     setModal(name);
@@ -617,10 +643,10 @@ function App() {
     <div className="site-shell">
       <header className="topbar">
         <a className="brand" href="#home" aria-label="LostConnect home">
-          <span className="brand-mark">✳</span>
-          <span><strong>LostConnect</strong><small>CHRIST UNIVERSITY</small></span>
+          <img className="brand-logo" src={universityLogo} alt="Christ University" />
+          <span className="brand-copy"><strong>LostConnect</strong><small>CHRIST UNIVERSITY</small></span>
         </a>
-        <button className="menu-toggle" onClick={() => setMenuOpen(!menuOpen)} aria-label="Toggle navigation">☰</button>
+        <button className="menu-toggle" onClick={() => setMenuOpen(!menuOpen)} aria-label="Toggle navigation" aria-expanded={menuOpen}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg></button>
         <nav className={menuOpen ? 'nav-links nav-open' : 'nav-links'}>
           <a href="#browse" onClick={() => setMenuOpen(false)}>Browse</a>
           <a href="#how-it-works" onClick={() => setMenuOpen(false)}>How it works</a>
@@ -642,28 +668,25 @@ function App() {
       </header>
 
       <main>
-        <section className="hero" id="home">
-          <div className="hero-copy">
+        <section className="hero" id="home" style={{ '--hero-image': `url("${campusPhoto}")` }}>
+          <div className="hero-copy reveal">
             <p className="eyebrow"><span className="live-dot" /> CAMPUS LOST & FOUND</p>
             <h1>Lost something?<br /><em>Let’s bring it home.</em></h1>
             <p className="hero-description">A thoughtful, trusted way to reconnect Christ University students with the things that matter.</p>
             <div className="hero-actions">
-              <a className="button button-primary" href="#browse">Browse found items <span>→</span></a>
-              <button className="button button-light" onClick={() => requireSignIn('lost')}>Report a lost item</button>
+              <a className="button button-gold" href="#browse">Browse found items <span>→</span></a>
+              <button className="button button-glass" onClick={() => requireSignIn('lost')}>Report a lost item</button>
             </div>
-          </div>
-          <div className="hero-art" aria-label="Lost and found illustration">
-            <div className="art-sun" />
-            <div className="art-card art-card-back">FOUND <span>✓</span></div>
-            <div className="art-card art-card-front"><span className="art-sparkle">✳</span><strong>Good things<br />find their way<br /><i>back.</i></strong><small>CHRIST UNIVERSITY · BENGALURU</small></div>
-            <span className="art-float art-float-one">🔑</span>
-            <span className="art-float art-float-two">🎧</span>
-            <span className="art-float art-float-three">✦</span>
+            <div className="hero-stats" aria-label="Campus service highlights">
+              <div><strong>{items.length}</strong><span>items waiting</span></div>
+              <div><strong>3</strong><span>steps to reunite</span></div>
+              <div><strong>24/7</strong><span>online catalog</span></div>
+            </div>
           </div>
         </section>
 
-        <section className="search-panel" aria-label="Search found items">
-          <div className="search-input-wrap"><span>⌕</span><input ref={searchInput} aria-label="Search items" placeholder="Search by item, place, or details..." value={query} onChange={event => setQuery(event.target.value)} /><kbd>/</kbd></div>
+        <section className="search-panel reveal" aria-label="Search found items">
+          <div className="search-input-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" /></svg><input ref={searchInput} aria-label="Search items" placeholder="Item, place, or details…" value={query} onChange={event => setQuery(event.target.value)} /><kbd>/</kbd></div>
           <span className="search-divider" />
           <label className="select-wrap"><span>Category</span><select value={category} onChange={event => setCategory(event.target.value)}><option value="all">All categories</option>{categories.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
           <label className="select-wrap"><span>Location</span><select value={location} onChange={event => setLocation(event.target.value)}><option value="all">All locations</option>{locations.map(place => <option key={place} value={place}>{place}</option>)}</select></label>
@@ -679,9 +702,9 @@ function App() {
           ) : (
             <div className="item-grid">
               {visibleItems.map((item, index) => (
-                <article className="item-card" key={item.id}>
+                <article className="item-card reveal" key={item.id} style={{ '--reveal-index': index % 6 }}>
                   <div className={`item-visual visual-${index % 4}`}>
-                    {item.photoUrl ? <img src={item.photoUrl} alt="" /> : <span className="item-emoji">{categoryIcons[item.category] || '📦'}</span>}
+                    {item.photoUrl ? <img src={item.photoUrl} alt="" /> : <CategoryIcon category={item.category} />}
                     <span className="status-pill">{item.status === 'at_reception' ? 'At reception' : 'In custody'}</span>
                   </div>
                   <div className="item-body">
@@ -701,14 +724,14 @@ function App() {
         <section className="steps-section" id="how-it-works">
           <div className="section-heading centered"><div><p className="eyebrow">SIMPLE, SAFE, CAMPUS-READY</p><h2>From lost to found</h2><p className="section-description">A few careful steps are all it takes to bring a belonging home.</p></div></div>
           <div className="steps-grid">
-            <article><span className="step-number">01</span><span className="step-icon">✎</span><h3>Share the details</h3><p>Post a lost report with the item's details and where you last remember seeing it.</p></article>
-            <article><span className="step-number">02</span><span className="step-icon">⌕</span><h3>Find a possible match</h3><p>Our campus catalog and similarity matching help surface likely belongings.</p></article>
-            <article><span className="step-number">03</span><span className="step-icon">♡</span><h3>Verify and reunite</h3><p>Prove ownership and collect safely from the listed campus security desk.</p></article>
+            <article className="reveal" style={{ '--reveal-index': 0 }}><span className="step-number">01</span><span className="step-icon">↗</span><h3>Share the details</h3><p>Post a lost report with the item’s details and where you last remember seeing it.</p></article>
+            <article className="reveal" style={{ '--reveal-index': 1 }}><span className="step-number">02</span><span className="step-icon">⌕</span><h3>Find a possible match</h3><p>Our campus catalog and similarity matching help surface likely belongings.</p></article>
+            <article className="reveal" style={{ '--reveal-index': 2 }}><span className="step-number">03</span><span className="step-icon">♡</span><h3>Verify and reunite</h3><p>Prove ownership and collect safely from the listed campus security desk.</p></article>
           </div>
         </section>
 
         <section className="section reports-section" id="my-reports">
-          <div className="reports-card">
+          <div className="reports-card reveal">
             <div className="reports-intro"><p className="eyebrow">YOUR CAMPUS ACTIVITY</p><h2>My reports & claims</h2><p>Keep track of your lost-item reports, likely matches, and claim passes in one place.</p>{user && <button className="button button-light" onClick={rescanMatches} disabled={busy}>↻ Re-scan for matches</button>}</div>
             {user ? (
               <div className="activity-list">
@@ -723,10 +746,10 @@ function App() {
           </div>
         </section>
 
-        <section className="contact-banner" id="contact"><div><p className="eyebrow">NEED A HAND?</p><h2>We’re here to help you reunite.</h2><p>For in-person pickup and verification, visit the Central Security Desk.</p></div><div className="desk-card"><span className="desk-icon">⌖</span><div><strong>Central Security Desk</strong><span>Central Block · Room 104</span><span>Bring your campus ID for pickup</span></div><a href="mailto:security.desk@christuniversity.in">Contact →</a></div></section>
+        <section className="contact-banner reveal" id="contact"><div><p className="eyebrow">NEED A HAND?</p><h2>We’re here to help you reunite.</h2><p>For in-person pickup and verification, visit the Central Security Desk.</p></div><div className="desk-card"><span className="desk-icon">⌖</span><div><strong>Central Security Desk</strong><span>Central Block · Room 104</span><span>Bring your campus ID for pickup</span></div><a href="mailto:security.desk@christuniversity.in">Contact →</a></div></section>
       </main>
 
-      <footer className="site-footer"><a className="brand footer-brand" href="#home"><span className="brand-mark">✳</span><span><strong>LostConnect</strong><small>CHRIST UNIVERSITY</small></span></a><span>Made with care for our campus community.</span><a href="#home">Back to top ↑</a></footer>
+      <footer className="site-footer"><a className="brand footer-brand" href="#home"><img className="brand-logo" src={universityLogo} alt="" /><span className="brand-copy"><strong>LostConnect</strong><small>CHRIST UNIVERSITY</small></span></a><span>Made with care for our campus community.</span><a href="#home">Back to top ↑</a></footer>
 
       {toast && <div className={`toast toast-${toast.tone}`} role="status"><span>{toast.tone === 'error' ? '!' : toast.tone === 'warning' ? '⚠' : '✓'}</span>{toast.message}</div>}
 
