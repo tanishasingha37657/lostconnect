@@ -14,7 +14,7 @@ const {
   userActiveBody,
   userRoleBody
 } = require('../middleware/schemas');
-const { authConfig, hashOpaqueToken, normalizeEmail, randomToken } = require('../services/auth');
+const { authConfig, hashOpaqueToken, isAllowedEmail, normalizeEmail, randomToken } = require('../services/auth');
 const { sendTransactionalEmail } = require('../services/email');
 
 const adminLimiter = rateLimit({
@@ -91,7 +91,7 @@ router.post(
     const body = req.validated.body;
     const email = normalizeEmail(body.email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-        !authConfig().domains.includes(email.split('@').pop())) {
+        !isAllowedEmail(email, authConfig().domains)) {
       return res.status(400).json({ error: 'The account email must use an allowed university domain.' });
     }
     if (await User.exists({ email })) {

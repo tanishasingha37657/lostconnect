@@ -21,7 +21,7 @@ The standalone seed command requires an explicit environment, matching URI, and 
 
 ## Account access
 
-Register with an address from `ALLOWED_EMAIL_DOMAINS`, verify it through the configured mail account, then sign in with the password you chose. Fixture users in `data/seed.json` do not contain passwords and cannot sign in. Security and administrator accounts cannot self-register; the standalone seed command can create the first administrator through `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
+Register with an address from `ALLOWED_EMAIL_DOMAINS`, verify it through the configured mail account, then sign in with the password you chose. Self-registration always creates a student account. Fixture users in `data/seed.json` do not contain passwords and cannot sign in. Security and administrator accounts cannot self-register; the standalone seed command can create the first administrator through `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Once signed in, an administrator can use **Invite personnel** to invite security or administrator accounts by university email. The invitee receives a password setup link, and security invitations require a badge ID. All roles use the same sign-in form; permissions come from the role stored on the account.
 
 Passwords must be 12-72 UTF-8 bytes and include lowercase, uppercase, and numeric characters. Access tokens are short-lived, signed, and stored in HTTP-only cookies; refresh sessions are stored server-side and revoked on logout or password reset. The browser uses a same-site CSRF token for session-changing requests. Configure the Brevo API key and a verified sender address before starting the application so verification and recovery links can be delivered.
 

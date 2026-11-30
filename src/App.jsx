@@ -85,6 +85,8 @@ function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
   const [passwordResetToken, setPasswordResetToken] = useState('');
+  const [staffInviteMessage, setStaffInviteMessage] = useState('');
+  const [staffInviteRole, setStaffInviteRole] = useState('security');
 
   const itemQuery = useCallback(() => {
     const params = new URLSearchParams();
@@ -315,6 +317,38 @@ function App() {
       setModal('login');
       setPasswordResetToken('');
       notify(data.message, 'info');
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleStaffInvite(event) {
+    event.preventDefault();
+    const inviteForm = event.currentTarget;
+    setBusy(true);
+    setStaffInviteMessage('');
+    try {
+      const form = Object.fromEntries(new FormData(inviteForm).entries());
+      const body = {
+        name: form.name,
+        email: form.email,
+        role: form.role,
+        ...(form.role === 'security' ? { badgeId: form.badgeId } : {}),
+      };
+      const data = await request('/api/admin/users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-csrf-token': readCsrfCookie(),
+        },
+        body: JSON.stringify(body),
+      });
+      setStaffInviteMessage(data.message || 'Invitation sent.');
+      inviteForm.reset();
+      setStaffInviteRole('security');
+      notify(`Invitation sent to ${data.user.email}.`);
     } catch (error) {
       notify(error.message, 'error');
     } finally {
@@ -554,6 +588,7 @@ function App() {
           {user ? (
             <>
               <span className="user-chip">{user.name}</span>
+              {user.role === 'admin' && <button className="button button-outline button-small" onClick={() => { setStaffInviteMessage(''); setStaffInviteRole('security'); showModal('staff-invite'); }}>Invite personnel</button>}
               <button className="button button-outline button-small" onClick={handleLogout}>Sign out</button>
             </>
           ) : (
@@ -704,6 +739,19 @@ function App() {
               <Field label="New password (12-72 UTF-8 bytes, upper/lowercase and number)"><input name="password" type="password" autoComplete="new-password" minLength="12" maxLength="72" required /></Field>
               <button className="button button-primary button-wide" disabled={busy}>{busy ? 'Updating…' : 'Reset password'}</button>
             </form>
+          </>}
+
+          {modal === 'staff-invite' && user?.role === 'admin' && <>
+            <p className="eyebrow">PERSONNEL ACCESS</p><h2 id="modal-title">Invite authorized personnel</h2>
+            <p className="modal-description">Only administrators can invite security staff or another administrator. They’ll set their password through the email link.</p>
+            <form className="form-stack" onSubmit={handleStaffInvite}>
+              <Field label="Full name"><input name="name" autoComplete="name" minLength="2" maxLength="120" required /></Field>
+              <Field label="University email"><input name="email" type="email" autoComplete="email" required /></Field>
+              <Field label="Role"><select name="role" value={staffInviteRole} onChange={event => setStaffInviteRole(event.target.value)}><option value="security">Security staff</option><option value="admin">Administrator</option></select></Field>
+              {staffInviteRole === 'security' && <Field label="Security badge ID"><input name="badgeId" minLength="1" maxLength="100" required /></Field>}
+              <button className="button button-primary button-wide" disabled={busy}>{busy ? 'Sending invitation…' : 'Send invitation'}</button>
+            </form>
+            {staffInviteMessage && <p className="section-description" role="status">{staffInviteMessage}</p>}
           </>}
 
           {(modal === 'report-lost' || modal === 'report-found') && <>
