@@ -61,6 +61,36 @@ function dateLabel(value) {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString('en-GB');
 }
 
+function parseLostDateTime(dateText, timeText) {
+  const date = dateText.trim();
+  const time = timeText.trim();
+  if (!date && !time) return { value: '' };
+  if (!date || !time) {
+    return { error: 'Enter both the date and time, or leave both blank.' };
+  }
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(date);
+  if (!match) return { error: 'Enter the date as DD/MM/YYYY.' };
+  const [, dayText, monthText, yearText] = match;
+  const day = Number(dayText);
+  const month = Number(monthText);
+  const year = Number(yearText);
+  const [hours, minutes] = time.split(':').map(Number);
+  const calendarDate = new Date(Date.UTC(year, month - 1, day));
+  if (year < 1000 || calendarDate.getUTCFullYear() !== year ||
+      calendarDate.getUTCMonth() !== month - 1 || calendarDate.getUTCDate() !== day ||
+      !Number.isInteger(hours) || hours < 0 || hours > 23 ||
+      !Number.isInteger(minutes) || minutes < 0 || minutes > 59) {
+    return { error: 'Enter a valid date as DD/MM/YYYY and a valid time.' };
+  }
+  const localDate = new Date(`${yearText}-${monthText}-${dayText}T${time}`);
+  if (Number.isNaN(localDate.getTime()) || localDate.getFullYear() !== year ||
+      localDate.getMonth() !== month - 1 || localDate.getDate() !== day ||
+      localDate.getHours() !== hours || localDate.getMinutes() !== minutes) {
+    return { error: 'That date and time is not valid in your local time zone.' };
+  }
+  return { value: localDate.toISOString() };
+}
+
 function Field({ label, children }) {
   return <label className="field"><span>{label}</span>{children}</label>;
 }
@@ -446,9 +476,22 @@ function App() {
 
   async function submitReport(event, type) {
     event.preventDefault();
-    setBusy(true);
     const form = event.currentTarget;
     const values = new FormData(form);
+    if (type === 'lost') {
+      const parsedDateTime = parseLostDateTime(
+        String(values.get('lostDate') || ''),
+        String(values.get('lostTime') || '')
+      );
+      if (parsedDateTime.error) {
+        notify(parsedDateTime.error, 'error');
+        return;
+      }
+      values.delete('lostDate');
+      values.delete('lostTime');
+      if (parsedDateTime.value) values.set('lostDateTime', parsedDateTime.value);
+    }
+    setBusy(true);
     try {
       const photoUrl = await uploadPhoto(values.get('photo'));
       const payload = Object.fromEntries(values.entries());
@@ -760,7 +803,8 @@ function App() {
               <Field label="Item name"><input name="title" placeholder="e.g. Blue water bottle" required /></Field>
               <div className="form-row"><Field label="Category"><select name="category" required>{categories.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></Field><Field label={modal === 'report-lost' ? 'Approximate location' : 'Where did you find it?'}><input name="location" placeholder="Building, floor, or area" required /></Field></div>
               {modal === 'report-lost' ? <>
-                <div className="form-row"><Field label="Date and time"><input name="lostDateTime" type="datetime-local" lang="en-GB" /></Field><Field label="Contact email"><input name="contactEmail" type="email" defaultValue={user?.email || ''} /></Field></div>
+                <div className="form-row"><Field label="Date (DD/MM/YYYY)"><input name="lostDate" type="text" placeholder="DD/MM/YYYY" inputMode="numeric" pattern="(?:0[1-9]|[12][0-9]|3[01])/(?:0[1-9]|1[0-2])/[0-9]{4}" title="Use DD/MM/YYYY, for example 05/11/2026." /></Field><Field label="Time"><input name="lostTime" type="time" /></Field></div>
+                <Field label="Contact email"><input name="contactEmail" type="email" defaultValue={user?.email || ''} /></Field>
               </> : <>
                 <Field label="Where is it being held?"><select name="custodyLocation"><option value="security">Central Security Desk (Room 104)</option><option value="reception">Department reception desk</option><option value="finder">With me for safekeeping</option></select></Field>
                 <div className="form-row"><Field label="Your name"><input name="finderName" defaultValue={user?.name || ''} /></Field><Field label="Contact email"><input name="finderEmail" type="email" defaultValue={user?.email || ''} /></Field></div>

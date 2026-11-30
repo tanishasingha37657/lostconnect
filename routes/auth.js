@@ -184,7 +184,11 @@ router.post('/register', registrationLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Provide a valid name, allowed university email, and password meeting the stated policy.' });
   }
   const existing = await User.findOne({ email: normalizedEmail }).lean();
-  if (existing) return res.status(409).json({ error: 'Account could not be created with these details.' });
+  if (existing) {
+    return res.status(409).json({
+      error: 'An account already exists for this email. Sign in or use Forgot password. If you have not verified the email yet, choose Resend verification email.'
+    });
+  }
 
   const verificationToken = randomToken();
   let user;
@@ -201,7 +205,9 @@ router.post('/register', registrationLimiter, async (req, res) => {
     });
   } catch (error) {
     if (error && error.code === 11000) {
-      return res.status(409).json({ error: 'Account could not be created with these details.' });
+      return res.status(409).json({
+        error: 'An account already exists for this email. Sign in or use Forgot password. If you have not verified the email yet, choose Resend verification email.'
+      });
     }
     throw error;
   }
@@ -270,10 +276,12 @@ router.post('/login', loginLimiter, async (req, res) => {
       if (attempts >= 5) user.lockedUntil = new Date(Date.now() + 15 * 60 * 1000);
       await user.save();
     }
-    return res.status(401).json({ error: 'Incorrect email or password.' });
+    return res.status(401).json({
+      error: 'We could not sign you in. Check your email and password. If you already registered, use Forgot password. If you have not verified your email, choose Resend verification email.'
+    });
   }
   if (user.lockedUntil && user.lockedUntil > new Date()) {
-    return res.status(401).json({ error: 'Incorrect email or password.' });
+    return res.status(401).json({ error: 'Too many failed attempts. Your account is temporarily locked. Wait a while before trying again.' });
   }
   if (!user.emailVerified) {
     return res.status(403).json({ error: 'Verify your university email before signing in.' });
