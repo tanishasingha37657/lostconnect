@@ -39,7 +39,7 @@ async function request(path, options = {}, canRefresh = true) {
     }
   }
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'The request could not be completed.');
+  if (!response.ok) throw new Error(data.error || data.message || 'The request could not be completed.');
   return data;
 }
 

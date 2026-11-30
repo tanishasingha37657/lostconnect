@@ -26,6 +26,10 @@ async function getTransporter() {
     // Production / Real Gmail Mode
     cachedTransporter = nodemailer.createTransport({
       service: 'gmail',
+      dnsTimeout: 10000,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
       auth: {
         user: gmailUser,
         pass: gmailPass
