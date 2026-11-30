@@ -23,7 +23,12 @@ function authConfig(environment = process.env) {
   if (!claimPassSecret || Buffer.byteLength(claimPassSecret, 'utf8') < 32) {
     throw new Error('CLAIM_PASS_SECRET must contain at least 32 bytes.');
   }
-  if (domains.length === 0 || domains.some(domain => !/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(domain))) {
+  if (domains.length === 0 || domains.some(domain => {
+    const wildcard = domain.startsWith('*.');
+    const baseDomain = wildcard ? domain.slice(2) : domain;
+    return (domain.includes('*') && !wildcard) ||
+      !/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(baseDomain);
+  })) {
     throw new Error('ALLOWED_EMAIL_DOMAINS must contain comma-separated valid domains.');
   }
   if (!appBaseUrl) throw new Error('APP_BASE_URL is required for verification and password-reset links.');
@@ -56,7 +61,15 @@ function isAllowedEmail(email, domains) {
   const normalized = normalizeEmail(email);
   const separator = normalized.lastIndexOf('@');
   if (separator <= 0) return false;
-  return domains.includes(normalized.slice(separator + 1));
+  const emailDomain = normalized.slice(separator + 1);
+  return domains.some(domain => {
+    if (domain === emailDomain) return true;
+    if (!domain.startsWith('*.')) return false;
+    const suffix = domain.slice(1);
+    if (!emailDomain.endsWith(suffix)) return false;
+    const subdomain = emailDomain.slice(0, -suffix.length);
+    return Boolean(subdomain) && !subdomain.includes('.');
+  });
 }
 
 function validPassword(password) {

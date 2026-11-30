@@ -81,16 +81,20 @@ test('shared authentication configuration, password hashing, and signed token va
     NODE_ENV: 'development',
     AUTH_TOKEN_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
     CLAIM_PASS_SECRET: 'test-claim-secret-with-more-than-thirty-two-bytes',
-    ALLOWED_EMAIL_DOMAINS: 'christuniversity.in,christuniversity.edu',
+    ALLOWED_EMAIL_DOMAINS: 'christuniversity.in,christuniversity.edu,*.christuniversity.in',
     APP_BASE_URL: 'http://localhost:5173',
     GMAIL_USER: 'dev@example.invalid',
     GMAIL_APP_PASS: 'test-only-password'
   };
   assert.deepEqual(authConfig(environment).domains, [
     'christuniversity.in',
-    'christuniversity.edu'
+    'christuniversity.edu',
+    '*.christuniversity.in'
   ]);
   assert.equal(isAllowedEmail('Student@christuniversity.in', authConfig(environment).domains), true);
+  assert.equal(isAllowedEmail('Student@msam.christuniversity.in', authConfig(environment).domains), true);
+  assert.equal(isAllowedEmail('Student@dept.christuniversity.in', authConfig(environment).domains), true);
+  assert.equal(isAllowedEmail('Student@nested.dept.christuniversity.in', authConfig(environment).domains), false);
   assert.equal(isAllowedEmail('person@example.invalid', authConfig(environment).domains), false);
   assert.equal(validPassword('UniversityPass123'), true);
   assert.equal(validPassword('weak'), false);
@@ -121,6 +125,10 @@ test('shared authentication configuration, password hashing, and signed token va
   assert.equal(verifyAccessToken(token, environment.AUTH_TOKEN_SECRET, 1_900_000_000_000), null);
   assert.throws(() => authConfig({ ...environment, AUTH_TOKEN_SECRET: 'short' }), /32 bytes/);
   assert.throws(() => authConfig({ ...environment, ALLOWED_EMAIL_DOMAINS: '' }), /valid domains/);
+  assert.throws(() => authConfig({
+    ...environment,
+    ALLOWED_EMAIL_DOMAINS: 'christ*.in'
+  }), /valid domains/);
   assert.throws(() => authConfig({
     ...environment,
     APP_BASE_URL: 'http://localhost:5173',

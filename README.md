@@ -5,7 +5,7 @@ LostConnect is a campus lost-and-found portal built with React, Express, Node.js
 ## Run locally
 
 1. Install Node.js 20.19+ and start a local MongoDB server, or create a MongoDB Atlas database.
-2. Copy `.env.example` to `.env`. Set `MONGODB_URI` to your MongoDB connection string; application startup fails if it is missing. Set `AUTH_TOKEN_SECRET` and `CLAIM_PASS_SECRET` to separate private random values of at least 32 bytes, `ALLOWED_EMAIL_DOMAINS` to the university email domains, `APP_BASE_URL` to the UI origin, and `GMAIL_USER`/`GMAIL_APP_PASS` to the mail account used for verification and recovery. These authentication settings are required outside test mode; production also requires an HTTPS `APP_BASE_URL`.
+2. Copy `.env.example` to `.env`. Set `MONGODB_URI` to your MongoDB connection string; application startup fails if it is missing. Set `AUTH_TOKEN_SECRET` and `CLAIM_PASS_SECRET` to separate private random values of at least 32 bytes, `ALLOWED_EMAIL_DOMAINS` to the university email domains, `APP_BASE_URL` to the UI origin, and `GMAIL_USER`/`GMAIL_APP_PASS` to the mail account used for verification and recovery. Domain entries are comma-separated; a leading `*.` allows exactly one subdomain level (for example, `*.christuniversity.in` allows `name@msam.christuniversity.in`). These authentication settings are required outside test mode; production also requires an HTTPS `APP_BASE_URL`.
    For API smoke tests, separately set `TEST_MONGODB_URI` to a database named `lostconnect_test`.
 3. Install dependencies with `npm install`.
 4. Start the API and Vite development server with `npm run dev`.
