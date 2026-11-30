@@ -25,6 +25,10 @@ const PORT = process.env.PORT || 8080;
 const listenOptions = resolveServerListenOptions(process.env);
 const isApiSmokeTest = listenOptions !== undefined;
 
+if (process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
+
 // Enable CORS and JSON parsing
 app.use(cors());
 app.use(express.json());
