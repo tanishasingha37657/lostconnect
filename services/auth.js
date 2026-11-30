@@ -46,8 +46,8 @@ function authConfig(environment = process.env) {
     throw new Error('APP_BASE_URL must use HTTPS in production.');
   }
   if (environment.NODE_ENV !== 'test' &&
-      (!environment.RESEND_API_KEY || !environment.EMAIL_FROM)) {
-    throw new Error('RESEND_API_KEY and EMAIL_FROM are required for authentication email.');
+      (!environment.BREVO_API_KEY || !environment.EMAIL_FROM)) {
+    throw new Error('BREVO_API_KEY and EMAIL_FROM are required for authentication email.');
   }
 
   return { secret, claimPassSecret, domains, appBaseUrl: base.origin };

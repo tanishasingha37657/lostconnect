@@ -82,8 +82,8 @@ test('shared authentication configuration, password hashing, and signed token va
     CLAIM_PASS_SECRET: 'test-claim-secret-with-more-than-thirty-two-bytes',
     ALLOWED_EMAIL_DOMAINS: 'christuniversity.in,christuniversity.edu,*.christuniversity.in',
     APP_BASE_URL: 'http://localhost:5173',
-    RESEND_API_KEY: 're_test_key',
-    EMAIL_FROM: 'LostConnect <no-reply@example.invalid>'
+    BREVO_API_KEY: 'brevo_test_key',
+    EMAIL_FROM: 'no-reply@example.invalid'
   };
   assert.deepEqual(authConfig(environment).domains, [
     'christuniversity.in',
@@ -140,9 +140,9 @@ test('shared authentication configuration, password hashing, and signed token va
   }), /HTTP\(S\) URL/);
   assert.throws(() => authConfig({
     ...environment,
-    RESEND_API_KEY: '',
+    BREVO_API_KEY: '',
     EMAIL_FROM: ''
-  }), /RESEND_API_KEY and EMAIL_FROM/);
+  }), /BREVO_API_KEY and EMAIL_FROM/);
   assert.throws(() => authConfig({
     ...environment,
     NODE_ENV: 'staging'
@@ -188,7 +188,7 @@ test('concurrent refresh rotation loses safely when the stored hash changes', as
     CLAIM_PASS_SECRET: process.env.CLAIM_PASS_SECRET,
     ALLOWED_EMAIL_DOMAINS: process.env.ALLOWED_EMAIL_DOMAINS,
     APP_BASE_URL: process.env.APP_BASE_URL,
-    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    BREVO_API_KEY: process.env.BREVO_API_KEY,
     EMAIL_FROM: process.env.EMAIL_FROM
   };
   process.env.NODE_ENV = 'test';
@@ -564,18 +564,20 @@ test('cleanup requires exact marker and has explicit ordered failure reporting',
   }
 });
 
-test('test-mode email service and test-email route cannot call Resend', async () => {
+test('test-mode email service and test-email route cannot call Brevo', async () => {
   const previousEnvironment = {
     NODE_ENV: process.env.NODE_ENV,
-    RESEND_API_KEY: process.env.RESEND_API_KEY,
-    EMAIL_FROM: process.env.EMAIL_FROM
+    BREVO_API_KEY: process.env.BREVO_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM,
+    EMAIL_FROM_NAME: process.env.EMAIL_FROM_NAME
   };
   const originalFetch = global.fetch;
   let externalFetchCalls = 0;
   try {
     process.env.NODE_ENV = 'test';
-    process.env.RESEND_API_KEY = 're_test_key';
-    process.env.EMAIL_FROM = 'LostConnect <no-reply@example.invalid>';
+    process.env.BREVO_API_KEY = 'brevo_test_key';
+    process.env.EMAIL_FROM = 'no-reply@example.invalid';
+    process.env.EMAIL_FROM_NAME = 'LostConnect';
     global.fetch = async () => {
       externalFetchCalls += 1;
       throw new Error('External email API must not be called in test mode');
@@ -608,13 +610,13 @@ test('test-mode email service and test-email route cannot call Resend', async ()
     assert.equal(responseBody.mode, 'test_mock');
 
     process.env.NODE_ENV = 'development';
-    delete process.env.RESEND_API_KEY;
+    delete process.env.BREVO_API_KEY;
     delete process.env.EMAIL_FROM;
     await assert.rejects(emailService.sendTransactionalEmail({
       recipientEmail: 'smoke@example.invalid',
       subject: 'Test',
       text: 'Test'
-    }), /RESEND_API_KEY and EMAIL_FROM are required for email delivery/);
+    }), /BREVO_API_KEY and EMAIL_FROM are required for email delivery/);
     assert.equal(externalFetchCalls, 0);
   } finally {
     global.fetch = originalFetch;
@@ -625,23 +627,25 @@ test('test-mode email service and test-email route cannot call Resend', async ()
   }
 });
 
-test('Resend email API uses HTTPS and surfaces provider failures', async () => {
+test('Brevo email API uses HTTPS and surfaces provider failures', async () => {
   const previousEnvironment = {
     NODE_ENV: process.env.NODE_ENV,
-    RESEND_API_KEY: process.env.RESEND_API_KEY,
-    EMAIL_FROM: process.env.EMAIL_FROM
+    BREVO_API_KEY: process.env.BREVO_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM,
+    EMAIL_FROM_NAME: process.env.EMAIL_FROM_NAME
   };
   const originalFetch = global.fetch;
   let capturedUrl;
   let capturedOptions;
   try {
     process.env.NODE_ENV = 'production';
-    process.env.RESEND_API_KEY = 're_test_key';
-    process.env.EMAIL_FROM = 'LostConnect <no-reply@example.invalid>';
+    process.env.BREVO_API_KEY = 'brevo_test_key';
+    process.env.EMAIL_FROM = 'no-reply@example.invalid';
+    process.env.EMAIL_FROM_NAME = 'LostConnect';
     global.fetch = async (url, options) => {
       capturedUrl = url;
       capturedOptions = options;
-      return { ok: true, status: 200, json: async () => ({ id: 're_test_message' }) };
+      return { ok: true, status: 201, json: async () => ({ messageId: '<brevo_test_message>' }) };
     };
 
     const sent = await emailService.sendTransactionalEmail({
@@ -649,17 +653,46 @@ test('Resend email API uses HTTPS and surfaces provider failures', async () => {
       subject: 'Verify account',
       text: 'Open the verification link.'
     });
-    assert.equal(capturedUrl, 'https://api.resend.com/emails');
+    assert.equal(capturedUrl, 'https://api.brevo.com/v3/smtp/email');
     assert.equal(capturedOptions.method, 'POST');
-    assert.equal(capturedOptions.headers.Authorization, 'Bearer re_test_key');
+    assert.equal(capturedOptions.headers['api-key'], 'brevo_test_key');
+    assert.equal(capturedOptions.headers.Accept, 'application/json');
     assert.deepEqual(JSON.parse(capturedOptions.body), {
-      from: 'LostConnect <no-reply@example.invalid>',
-      to: ['student@example.invalid'],
+      sender: {
+        name: 'LostConnect',
+        email: 'no-reply@example.invalid'
+      },
+      to: [{ email: 'student@example.invalid' }],
+      subject: 'Verify account',
+      textContent: 'Open the verification link.'
+    });
+    assert.equal(sent.messageId, '<brevo_test_message>');
+    assert.equal(sent.mode, 'brevo_api');
+
+    const matchNotification = await emailService.sendMatchNotificationEmail({
+      recipientEmail: 'student@example.invalid',
+      lostItem: { title: 'Notebook' },
+      matchedFoundItem: { title: 'Notebook', custodyLocation: 'Security desk' },
+      matchScore: 0.94,
+      matchPercentage: '94%'
+    });
+    assert.equal(matchNotification.success, true);
+    const matchPayload = JSON.parse(capturedOptions.body);
+    assert.match(matchPayload.htmlContent, /Potential Match Detected/);
+    assert.equal(matchPayload.to[0].email, 'student@example.invalid');
+    assert.equal(typeof matchPayload.textContent, 'string');
+
+    global.fetch = async () => ({
+      ok: true,
+      status: 201,
+      json: async () => ({})
+    });
+    const sentWithoutMessageId = await emailService.sendTransactionalEmail({
+      recipientEmail: 'student@example.invalid',
       subject: 'Verify account',
       text: 'Open the verification link.'
     });
-    assert.equal(sent.messageId, 're_test_message');
-    assert.equal(sent.mode, 'resend_api');
+    assert.equal(sentWithoutMessageId.messageId, null);
 
     global.fetch = async () => ({
       ok: false,
@@ -672,7 +705,7 @@ test('Resend email API uses HTTPS and surfaces provider failures', async () => {
         subject: 'Verify account',
         text: 'Open the verification link.'
       }),
-      error => error.code === 'ERESEND' && error.responseCode === 422
+      error => error.code === 'EBREVO' && error.responseCode === 422
     );
   } finally {
     global.fetch = originalFetch;

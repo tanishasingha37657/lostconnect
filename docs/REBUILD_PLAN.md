@@ -6,7 +6,7 @@ You are a senior full-stack engineer taking over "LostConnect", a campus lost-an
 
 CURRENT STACK (verify by reading the repo)
 
-Node/Express 5 backend (server.js, routes/\*, services/db.js, matcher.js \[in-process TF-IDF], email.js \[Resend HTTPS API], sanitizer.js), MongoDB via Mongoose, multer uploads, React 19 + Vite frontend in src/ (built to dist/ and served by Express). Legacy leftovers likely exist: legacy.html, all\_min.css, css/, js/, webfonts/, lostconnect\_db.json, seed.json, test\_apis.js.
+Node/Express 5 backend (server.js, routes/\*, services/db.js, matcher.js \[in-process TF-IDF], email.js \[Brevo HTTPS API], sanitizer.js), MongoDB via Mongoose, multer uploads, React 19 + Vite frontend in src/ (built to dist/ and served by Express). Legacy leftovers likely exist: legacy.html, all\_min.css, css/, js/, webfonts/, lostconnect\_db.json, seed.json, test\_apis.js.
 
 
 

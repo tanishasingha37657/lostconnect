@@ -1,10 +1,10 @@
 /**
  * services/email.js
  * Third-Party Email Notification Service for LostConnect
- * Integrates with Resend's HTTPS API; test mode is always a local no-op transport.
+ * Integrates with Brevo's HTTPS API; test mode is always a local no-op transport.
  */
 
-const RESEND_API_URL = 'https://api.resend.com/emails';
+const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
 const EMAIL_REQUEST_TIMEOUT_MS = 10000;
 
 async function sendEmail({ recipientEmail, subject, text, html }) {
@@ -16,32 +16,36 @@ async function sendEmail({ recipientEmail, subject, text, html }) {
     };
   }
 
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = process.env.BREVO_API_KEY;
   const from = process.env.EMAIL_FROM;
   if (!apiKey || !from) {
-    throw new Error('RESEND_API_KEY and EMAIL_FROM are required for email delivery outside test mode.');
+    throw new Error('BREVO_API_KEY and EMAIL_FROM are required for email delivery outside test mode.');
   }
 
   let response;
   try {
-    response = await fetch(RESEND_API_URL, {
+    response = await fetch(BREVO_API_URL, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        'api-key': apiKey,
+        Accept: 'application/json',
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        from,
-        to: [recipientEmail],
+        sender: {
+          name: process.env.EMAIL_FROM_NAME || 'LostConnect',
+          email: from
+        },
+        to: [{ email: recipientEmail }],
         subject,
-        text,
-        ...(html ? { html } : {})
+        textContent: text,
+        ...(html ? { htmlContent: html } : {})
       }),
       signal: AbortSignal.timeout(EMAIL_REQUEST_TIMEOUT_MS)
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'TimeoutError') {
-      const timeoutError = new Error('Resend email API request timed out.');
+      const timeoutError = new Error('Brevo email API request timed out.');
       timeoutError.code = 'ETIMEDOUT';
       timeoutError.command = 'HTTPS';
       throw timeoutError;
@@ -54,27 +58,24 @@ async function sendEmail({ recipientEmail, subject, text, html }) {
     const body = await response.json();
     if (body && typeof body === 'object') result = body;
   } catch {
-    if (response.ok) throw new Error('Resend email API returned an invalid response.');
+    if (response.ok) throw new Error('Brevo email API returned an invalid response.');
   }
   if (!response.ok) {
     const error = new Error(
       typeof result.message === 'string'
         ? result.message
-        : `Resend email API rejected the request with status ${response.status}.`
+        : `Brevo email API rejected the request with status ${response.status}.`
     );
-    error.code = 'ERESEND';
+    error.code = 'EBREVO';
     error.responseCode = response.status;
     error.command = 'HTTPS';
     throw error;
   }
-  if (typeof result.id !== 'string' || !result.id) {
-    throw new Error('Resend email API returned no message ID.');
-  }
 
   return {
-    messageId: result.id,
+    messageId: typeof result.messageId === 'string' ? result.messageId : null,
     previewUrl: null,
-    mode: 'resend_api'
+    mode: 'brevo_api'
   };
 }
 
