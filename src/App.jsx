@@ -75,9 +75,9 @@ function parseLostDateTime(dateText, timeText) {
   if (!date || !time) {
     return { error: 'Enter both the date and time, or leave both blank.' };
   }
-  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(date);
-  if (!match) return { error: 'Enter the date as DD/MM/YYYY.' };
-  const [, dayText, monthText, yearText] = match;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return { error: 'Choose a valid date from the calendar.' };
+  const [, yearText, monthText, dayText] = match;
   const day = Number(dayText);
   const month = Number(monthText);
   const year = Number(yearText);
@@ -87,7 +87,7 @@ function parseLostDateTime(dateText, timeText) {
       calendarDate.getUTCMonth() !== month - 1 || calendarDate.getUTCDate() !== day ||
       !Number.isInteger(hours) || hours < 0 || hours > 23 ||
       !Number.isInteger(minutes) || minutes < 0 || minutes > 59) {
-    return { error: 'Enter a valid date as DD/MM/YYYY and a valid time.' };
+    return { error: 'Choose a valid date and enter a valid time.' };
   }
   const localDate = new Date(`${yearText}-${monthText}-${dayText}T${time}`);
   if (Number.isNaN(localDate.getTime()) || localDate.getFullYear() !== year ||
@@ -536,7 +536,10 @@ function App() {
       }
       const data = await request(`/api/${type}-items`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-csrf-token': readCsrfCookie(),
+        },
         body: JSON.stringify({ ...payload, photoUrl }),
       });
       form.reset();
@@ -824,9 +827,9 @@ function App() {
             <p className="eyebrow">{modal === 'report-lost' ? 'HELP US FIND IT' : 'HELP IT FIND ITS WAY HOME'}</p><h2 id="modal-title">{modal === 'report-lost' ? 'Report a lost item' : 'Report a found item'}</h2><p className="modal-description">{modal === 'report-lost' ? 'We’ll look for similar items in the campus catalog.' : 'Thank you for keeping a campus belonging safe.'}</p>
             <form className="form-stack" onSubmit={event => submitReport(event, modal === 'report-lost' ? 'lost' : 'found')}>
               <Field label="Item name"><input name="title" placeholder="e.g. Blue water bottle" required /></Field>
-              <div className="form-row"><Field label="Category"><select name="category" required>{categories.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></Field><Field label={modal === 'report-lost' ? 'Approximate location' : 'Where did you find it?'}><input name="location" placeholder="Building, floor, or area" required /></Field></div>
+              <div className="form-row"><Field label="Category"><select name="category" required>{categories.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></Field><Field label={modal === 'report-lost' ? 'Approximate location' : 'Where did you find it?'}><input name="location" placeholder="Type a building, floor, or nearby landmark" list="campus-location-suggestions" autoComplete="off" required /><datalist id="campus-location-suggestions">{locations.map(place => <option key={place} value={place} />)}{['Central Library', 'Central Block', 'Block IV', 'Audi Block', 'Engineering Block', 'Sports Complex'].map(place => <option key={place} value={place} />)}</datalist></Field></div>
               {modal === 'report-lost' ? <>
-                <div className="form-row"><Field label="Date (DD/MM/YYYY)"><input name="lostDate" type="text" placeholder="DD/MM/YYYY" inputMode="numeric" pattern="(?:0[1-9]|[12][0-9]|3[01])/(?:0[1-9]|1[0-2])/[0-9]{4}" title="Use DD/MM/YYYY, for example 05/11/2026." /></Field><Field label="Time"><input name="lostTime" type="time" /></Field></div>
+                <div className="form-row"><Field label="Date (optional)"><input name="lostDate" type="date" /></Field><Field label="Time (optional)"><input name="lostTime" type="time" /></Field></div>
                 <Field label="Contact email"><input name="contactEmail" type="email" defaultValue={user?.email || ''} /></Field>
               </> : <>
                 <Field label="Where is it being held?"><select name="custodyLocation"><option value="security">Central Security Desk (Room 104)</option><option value="reception">Department reception desk</option><option value="finder">With me for safekeeping</option></select></Field>

@@ -83,9 +83,25 @@ function cosineSimilarity(vecA, vecB) {
  */
 function checkLocationProximity(locA, locB) {
   if (!locA || !locB) return false;
-  const a = locA.toLowerCase();
-  const b = locB.toLowerCase();
-  return CAMPUS_ZONES.some(zone => a.includes(zone) && b.includes(zone));
+  const normalize = value => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const matchesZone = (value, zone) => {
+    const normalized = normalize(value);
+    const words = normalized.split(/\s+/);
+    const target = normalize(zone);
+    if (normalized.includes(target)) return true;
+    const targetWords = target.split(/\s+/);
+    return targetWords.every(targetWord => words.some(word => {
+      if (word === targetWord) return true;
+      if (Math.abs(word.length - targetWord.length) > 1) return false;
+      let edits = 0;
+      for (let i = 0; i < Math.max(word.length, targetWord.length); i += 1) {
+        if (word[i] !== targetWord[i]) edits += 1;
+        if (edits > 1) return false;
+      }
+      return edits <= 1;
+    }));
+  };
+  return CAMPUS_ZONES.some(zone => matchesZone(locA, zone) && matchesZone(locB, zone));
 }
 
 /**
