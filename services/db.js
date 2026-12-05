@@ -199,6 +199,10 @@ module.exports = {
     };
   },
   getAllFoundItems: async (filter = {}) => (await FoundItem.find(filter).sort({ foundAt: -1, createdAt: -1 }).lean()).map(serialize),
+  getFoundItemsByFinderId: async finderUserId =>
+    (await FoundItem.find({ finderUserId: String(finderUserId) })
+      .sort({ foundAt: -1, createdAt: -1 })
+      .lean()).map(serialize),
   getFoundItemById: id => findItem(FoundItem, id, { itemCode: true }),
   createFoundItem: item => createRecord(FoundItem, 'found', {
     ...item,

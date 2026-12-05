@@ -106,6 +106,7 @@ function App() {
   const [items, setItems] = useState([]);
   const [locations, setLocations] = useState([]);
   const [reports, setReports] = useState([]);
+  const [foundReports, setFoundReports] = useState([]);
   const [claims, setClaims] = useState([]);
   const searchInput = useRef(null);
   const [user, setUser] = useState(null);
@@ -195,6 +196,7 @@ function App() {
   useEffect(() => {
     if (!user) {
       setReports([]);
+      setFoundReports([]);
       setClaims([]);
       return;
     }
@@ -202,11 +204,13 @@ function App() {
     const studentId = encodeURIComponent(user.studentId || '');
     Promise.all([
       request(`/api/lost-items/my-reports?studentId=${studentId}`),
+      request('/api/found-items/my-reports'),
       request(`/api/claims/my-claims?studentId=${studentId}`),
     ])
-      .then(([reportData, claimData]) => {
+      .then(([reportData, foundReportData, claimData]) => {
         if (active) {
           setReports(reportData.reports);
+          setFoundReports(foundReportData.reports);
           setClaims(claimData.claims);
         }
       })
@@ -558,14 +562,21 @@ function App() {
           ? `Report posted. A possible match was found: ${match.foundItemTitle} (${match.matchPercentage}).`
           : 'Lost-item report submitted. We will scan for matches.');
       } else {
-        notify(data.piiSanitized
-          ? 'Found item reported. Personal details were masked before saving.'
-          : 'Thank you. The found item has been added to the campus catalog.');
+        notify(data.item.status === 'pending_review'
+          ? 'Found item reported and awaiting staff review. Track it under My reports.'
+          : data.piiSanitized
+            ? 'Found item reported. Personal details were masked before saving.'
+            : 'Thank you. The found item has been added to the campus catalog.');
       }
       await refreshItems();
       if (user) {
-        const result = await request(`/api/lost-items/my-reports?studentId=${encodeURIComponent(user.studentId || '')}`);
-        setReports(result.reports);
+        if (type === 'found') {
+          const result = await request('/api/found-items/my-reports');
+          setFoundReports(result.reports);
+        } else {
+          const result = await request(`/api/lost-items/my-reports?studentId=${encodeURIComponent(user.studentId || '')}`);
+          setReports(result.reports);
+        }
       }
     } catch (error) {
       notify(error.message, 'error');
@@ -710,9 +721,12 @@ function App() {
 
         <section className="section reports-section" id="my-reports">
           <div className="reports-card reveal">
-            <div className="reports-intro"><p className="eyebrow">YOUR CAMPUS ACTIVITY</p><h2>My reports & claims</h2><p>Keep track of your lost-item reports, likely matches, and claim passes in one place.</p>{user && <button className="button button-light" onClick={rescanMatches} disabled={busy}>↻ Re-scan for matches</button>}</div>
+            <div className="reports-intro"><p className="eyebrow">YOUR CAMPUS ACTIVITY</p><h2>My reports & claims</h2><p>Keep track of your found and lost reports, likely matches, and claim passes in one place.</p>{user && <button className="button button-light" onClick={rescanMatches} disabled={busy}>↻ Re-scan for matches</button>}</div>
             {user ? (
               <div className="activity-list">
+                <h3>Found-item reports <span>{foundReports.length}</span></h3>
+                {foundReports.length === 0 && <p className="activity-empty">You haven't submitted a found-item report yet.</p>}
+                {foundReports.map(report => <div className="activity-row" key={report.id}><span className="activity-icon">✓</span><div><strong>{report.title}</strong><small>{report.itemCode} · {report.location}</small></div><span className="activity-status">{report.status.replaceAll('_', ' ')}</span></div>)}
                 <h3>Lost-item reports <span>{reports.length}</span></h3>
                 {reports.length === 0 && <p className="activity-empty">You haven't submitted a lost-item report yet.</p>}
                 {reports.map(report => <div className="activity-row" key={report.id}><span className="activity-icon">⌕</span><div><strong>{report.title}</strong><small>{report.matchCount ? `${report.matchCount} possible match${report.matchCount === 1 ? '' : 'es'} · Best: ${report.topMatch?.foundItemTitle}` : 'Scanning the campus catalog'}</small></div><span className="activity-status">{report.status}</span></div>)}

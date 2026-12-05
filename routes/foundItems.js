@@ -73,6 +73,24 @@ router.get('/', validateRequest({ query: pageQuery }), async (req, res) => {
   });
 });
 
+router.get('/my-reports', requireAuth, async (req, res) => {
+  const reports = await db.getFoundItemsByFinderId(req.user._id);
+  return res.json({
+    success: true,
+    totalReports: reports.length,
+    reports: reports.map(item => ({
+      id: item.id,
+      itemCode: item.itemCode,
+      title: item.title,
+      category: item.category,
+      location: item.location,
+      status: item.status,
+      foundAt: item.foundAt,
+      createdAt: item.createdAt
+    }))
+  });
+});
+
 router.get('/:id', validateRequest({ params: idParams }), async (req, res) => {
   const item = await db.getFoundItemById(req.validated.params.id);
   if (!item || !publicStatuses.has(item.status)) {
