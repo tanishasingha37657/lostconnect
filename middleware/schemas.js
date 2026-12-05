@@ -1,18 +1,72 @@
+// const { z } = require('zod');
+
+// const id = z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
+// const text = (min, max) => z.string().trim().min(min).max(max);
+// const optionalPhoto = z.string().max(1200).regex(/^$|^\/uploads\/[A-Za-z0-9._-]+$/).optional();
+
+// const foundItemBody = z.object({
+//   title: text(2, 160),
+//   category: text(2, 80),
+//   location: text(2, 240),
+//   custodyLocation: text(2, 240).optional(),
+//   description: text(3, 3000),
+//   photoUrl: optionalPhoto,
+//   challengeQuestion: text(3, 500).optional(),
+//   challengeAnswer: text(3, 200).optional()
+// }).strict().refine(
+//   value => Boolean(value.challengeQuestion) === Boolean(value.challengeAnswer),
+//   'Challenge question and answer must be supplied together.'
+// );
+
+// const foundItemUpdateBody = z.object({
+//   title: text(2, 160),
+//   category: text(2, 80),
+//   location: text(2, 240),
+//   custodyLocation: text(2, 240).optional(),
+//   description: text(3, 3000),
+//   photoUrl: optionalPhoto
+// }).strict();
+
+// const lostItemBody = z.object({
+//   title: text(2, 160),
+//   category: text(2, 80),
+//   approxLocation: text(2, 240),
+//   lostDateTime: z.string().datetime({ offset: true }).optional(),
+//   description: text(3, 3000),
+//   photoUrl: optionalPhoto
+// }).strict();
+
 const { z } = require('zod');
 
 const id = z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
 const text = (min, max) => z.string().trim().min(min).max(max);
+
+// Optional text field: a missing value or "" means "not provided" (becomes undefined)
+const optionalText = (min, max) =>
+  z.string().trim().max(max)
+    .refine(v => v === '' || v.length >= min, `Must be at least ${min} characters.`)
+    .optional()
+    .transform(v => v || undefined);
+
+// Optional email: a missing value or "" means "not provided"
+const optionalEmail = z.string().trim().max(254)
+  .refine(v => v === '' || z.string().email().safeParse(v).success, 'Invalid email address.')
+  .optional()
+  .transform(v => v || undefined);
+
 const optionalPhoto = z.string().max(1200).regex(/^$|^\/uploads\/[A-Za-z0-9._-]+$/).optional();
 
 const foundItemBody = z.object({
   title: text(2, 160),
   category: text(2, 80),
   location: text(2, 240),
-  custodyLocation: text(2, 240).optional(),
+  custodyLocation: optionalText(2, 240),
   description: text(3, 3000),
   photoUrl: optionalPhoto,
-  challengeQuestion: text(3, 500).optional(),
-  challengeAnswer: text(3, 200).optional()
+  challengeQuestion: optionalText(3, 500),
+  challengeAnswer: optionalText(3, 200),
+  finderName: optionalText(2, 120),
+  finderEmail: optionalEmail
 }).strict().refine(
   value => Boolean(value.challengeQuestion) === Boolean(value.challengeAnswer),
   'Challenge question and answer must be supplied together.'
@@ -22,9 +76,11 @@ const foundItemUpdateBody = z.object({
   title: text(2, 160),
   category: text(2, 80),
   location: text(2, 240),
-  custodyLocation: text(2, 240).optional(),
+  custodyLocation: optionalText(2, 240),
   description: text(3, 3000),
-  photoUrl: optionalPhoto
+  photoUrl: optionalPhoto,
+  finderName: optionalText(2, 120),
+  finderEmail: optionalEmail
 }).strict();
 
 const lostItemBody = z.object({
@@ -33,7 +89,9 @@ const lostItemBody = z.object({
   approxLocation: text(2, 240),
   lostDateTime: z.string().datetime({ offset: true }).optional(),
   description: text(3, 3000),
-  photoUrl: optionalPhoto
+  photoUrl: optionalPhoto,
+  contactEmail: optionalEmail,
+  studentId: optionalText(1, 50)
 }).strict();
 
 const claimBody = z.object({
