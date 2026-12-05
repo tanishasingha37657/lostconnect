@@ -133,14 +133,56 @@
     {
       "id": "chal_1",
       "foundItemId": "1",
-      "prompt": "What color is the silicone tether strap attached to the white MagSafe charging case?",
-      "answerNormalized": "olive green"
+      "questions": [
+        { "prompt": "What color is the silicone tether strap?", "answer": "olive green" },
+        { "prompt": "What kind of case is the AirPods case?", "answer": "white MagSafe case" },
+        { "prompt": "Where were the AirPods found?", "answer": "quiet study cubicle" }
+      ]
     },
     {
       "id": "chal_3",
       "foundItemId": "3",
-      "prompt": "What specific text or slogan is written on the sticker attached to the bottle?",
-      "answerNormalized": "404 brain not found"
+      "questions": [
+        { "prompt": "What text is written on the coding sticker?", "answer": "404 brain not found" },
+        { "prompt": "What color is the flask?", "answer": "matte olive" },
+        { "prompt": "What feature is on the flask handle?", "answer": "black loop handle" }
+      ]
+    },
+    {
+      "id": "chal_2",
+      "foundItemId": "2",
+      "questions": [
+        { "prompt": "What initials are shown on the card?", "answer": "R K" },
+        { "prompt": "Which department is listed?", "answer": "psychology" },
+        { "prompt": "What is the card's date range?", "answer": "2024 to 2027" }
+      ]
+    },
+    {
+      "id": "chal_4",
+      "foundItemId": "4",
+      "questions": [
+        { "prompt": "What model is the calculator?", "answer": "fx 991CW" },
+        { "prompt": "What protects the calculator?", "answer": "hard sliding cover" },
+        { "prompt": "What was its battery condition?", "answer": "fresh battery" }
+      ]
+    },
+    {
+      "id": "chal_5",
+      "foundItemId": "5",
+      "questions": [
+        { "prompt": "How many brass keys are on the ring?", "answer": "three brass keys" },
+        { "prompt": "What material is the fob?", "answer": "olive leather" },
+        { "prompt": "What number is embossed on the fob?", "answer": "308" }
+      ]
+    },
+    {
+      "id": "chal_6",
+      "foundItemId": "6",
+      "questions": [
+        { "prompt": "What color is the backpack?", "answer": "charcoal grey" },
+        { "prompt": "What is inside the backpack?", "answer": "lecture spiral notebooks" },
+        { "prompt": "What is in the side pocket?", "answer": "an umbrella" }
+      ]
     }
   ],
   "claims": []

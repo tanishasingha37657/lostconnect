@@ -2,6 +2,8 @@
 
 LostConnect is a campus lost-and-found portal built with React, Express, Node.js, and MongoDB. It includes a searchable found-items catalog, student reports, similarity matching, ownership challenges, claims, and security-desk pickup passes.
 
+Found-item reports require three private ownership questions and answers. Claimants must answer all three correctly; proof-of-ownership details are optional.
+
 ## Run locally
 
 1. Install Node.js 20.19+ and start a local MongoDB server, or create a MongoDB Atlas database.

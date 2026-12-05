@@ -187,8 +187,10 @@ async function runTests() {
     location: 'Smoke Test Desk',
     custodyLocation: 'Smoke Test Custody',
     description: `Unique smoke test found item ${markerTag}`,
-    challengeQuestion: `Smoke challenge ${markerTag}`,
-    challengeAnswer: `answer-${marker}`
+    challengeQuestions: [0, 1, 2].map(index => ({
+      prompt: `Smoke challenge ${index + 1} ${markerTag}`,
+      answer: `answer-${marker}-${index + 1}`
+    }))
   });
   createdFoundItemId = smokeFound.body.item && smokeFound.body.item.id;
   if (smokeFound.status !== 201 || !createdFoundItemId) {
@@ -242,7 +244,7 @@ async function runTests() {
     headers: { 'Content-Type': 'application/json' }
   }, {
     foundItemId: createdFoundItemId,
-    claimantAnswer: "definitely wrong"
+    answers: ['definitely wrong', 'definitely wrong', 'definitely wrong']
   });
   console.log(`   7a (Wrong Answer) -> Verified: ${wrongChallenge.body.verified}, Status: ${wrongChallenge.body.status}`);
 
@@ -255,7 +257,7 @@ async function runTests() {
     headers: { 'Content-Type': 'application/json' }
   }, {
     foundItemId: createdFoundItemId,
-    claimantAnswer: `answer-${marker}`
+    answers: [1, 2, 3].map(index => `answer-${marker}-${index}`)
   });
   console.log(`   7b (Correct Answer) -> Verified: ${correctChallenge.body.verified}, Status: ${correctChallenge.body.status}, Fast-Pass Code: ${correctChallenge.body.claimCode}`);
 

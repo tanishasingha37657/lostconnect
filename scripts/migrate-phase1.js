@@ -349,9 +349,28 @@ async function buildPlan(models = DEFAULT_MODELS) {
 
   const challenges = await Challenge.find(
     {},
-    { _id: 1, answerHash: 1, answerSalt: 1, answerHashAlgorithm: 1, answerNormalized: 1, updatedAt: 1 }
+    { _id: 1, answerHash: 1, answerSalt: 1, answerHashAlgorithm: 1, answerNormalized: 1, questions: 1, updatedAt: 1 }
   ).lean();
   for (const challenge of challenges) {
+    if (hasOwn(challenge, 'questions')) {
+      const questionsValid = Array.isArray(challenge.questions) &&
+        challenge.questions.length === 3 &&
+        challenge.questions.every(question =>
+          typeof question.prompt === 'string' &&
+          !hasOwn(question, 'answerNormalized') &&
+          hasUsableHash(question)
+        );
+      if (questionsValid) continue;
+      planManualChallengeReview(
+        plan,
+        Challenge,
+        challenge,
+        'One or more ownership question hashes are missing or malformed; no values were discarded.',
+        'incomplete_question_hashes'
+      );
+      continue;
+    }
+
     const plaintextPresent = hasOwn(challenge, 'answerNormalized') &&
       challenge.answerNormalized !== null &&
       challenge.answerNormalized !== undefined;

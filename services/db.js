@@ -5,7 +5,8 @@ const mongoose = require('mongoose');
 const {
   createChallengeHash,
   normalizeAnswer,
-  verifyChallengeAnswer
+  verifyChallengeAnswer,
+  verifyChallengeAnswers
 } = require('./challengeAnswers');
 const {
   User,
@@ -97,11 +98,16 @@ async function connect() {
         ? new Date(item.lostDateTime)
         : undefined
     }))),
-    seedCollection(Challenge, seed.challenges || [], async challenge => ({
-      ...challenge,
-      answerNormalized: undefined,
-      ...(await createChallengeHash(challenge.answerNormalized || ''))
-    })),
+    seedCollection(Challenge, seed.challenges || [], async challenge => {
+      const questions = [];
+      for (const question of challenge.questions) {
+        questions.push({
+          prompt: question.prompt,
+          ...(await createChallengeHash(question.answer))
+        });
+      }
+      return { foundItemId: challenge.foundItemId, questions };
+    }),
     seedCollection(Claim, seed.claims || [])
   ]);
 }
@@ -156,6 +162,7 @@ module.exports = {
   shouldSeedFixtures,
   normalizeAnswer,
   verifyChallengeAnswer,
+  verifyChallengeAnswers,
 
   getUserByEmail: async email => serialize(await User.findOne({ email: email.toLowerCase().trim() }).lean()),
   getUserByStudentId: async id => serialize(await User.findOne({ studentId: String(id) }).lean()),
@@ -251,14 +258,16 @@ module.exports = {
   getChallengeByItemId: async foundItemId =>
     serialize(await Challenge.findOne({ foundItemId: String(foundItemId) }).lean()),
   createChallenge: async challenge => {
-    const fields = { ...challenge };
-    const answer = fields.answer;
-    delete fields.answer;
-    delete fields.answerNormalized;
-    const hashed = await createChallengeHash(answer);
+    const questions = [];
+    for (const question of challenge.questions) {
+      questions.push({
+        prompt: question.prompt,
+        ...(await createChallengeHash(question.answer))
+      });
+    }
     return createRecord(Challenge, 'chal', {
-      ...fields,
-      ...hashed
+      foundItemId: challenge.foundItemId,
+      questions
     });
   },
 

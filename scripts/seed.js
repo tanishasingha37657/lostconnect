@@ -131,11 +131,16 @@ async function main(
   testSeeded += await seedCollection(
     Challenge,
     seed.challenges || [],
-    async challenge => ({
-      ...challenge,
-      answerNormalized: undefined,
-      ...(await createChallengeHash(challenge.answerNormalized || ''))
-    })
+    async challenge => {
+      const questions = [];
+      for (const question of challenge.questions) {
+        questions.push({
+          prompt: question.prompt,
+          ...(await createChallengeHash(question.answer))
+        });
+      }
+      return { foundItemId: challenge.foundItemId, questions };
+    }
   );
   testSeeded += await seedCollection(
     Claim,

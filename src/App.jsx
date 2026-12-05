@@ -111,7 +111,7 @@ function App() {
   const [user, setUser] = useState(null);
   const [modal, setModal] = useState('');
   const [selectedItem, setSelectedItem] = useState(null);
-  const [challengePrompt, setChallengePrompt] = useState('');
+  const [challengeQuestions, setChallengeQuestions] = useState([]);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [location, setLocation] = useState('all');
@@ -427,12 +427,12 @@ function App() {
 
   async function openItem(item) {
     setSelectedItem(item);
-    setChallengePrompt('');
+    setChallengeQuestions([]);
     showModal('details');
     try {
       const data = await request(`/api/found-items/${encodeURIComponent(item.id)}`);
       setSelectedItem(data.item);
-      setChallengePrompt(data.item.challengePrompt || '');
+      setChallengeQuestions(data.item.challengeQuestions || []);
     } catch (error) {
       notify(error.message, 'error');
     }
@@ -533,6 +533,14 @@ function App() {
           reception: 'Department Reception Desk',
           finder: 'With Campus Finder',
         }[payload.custodyLocation] || 'Central Security Desk (Room 104)';
+        payload.challengeQuestions = [0, 1, 2].map(index => ({
+          prompt: payload[`challengeQuestion${index}`],
+          answer: payload[`challengeAnswer${index}`],
+        }));
+        [0, 1, 2].forEach(index => {
+          delete payload[`challengeQuestion${index}`];
+          delete payload[`challengeAnswer${index}`];
+        });
       }
       const data = await request(`/api/${type}-items`, {
         method: 'POST',
@@ -570,55 +578,22 @@ function App() {
     event.preventDefault();
     if (!selectedItem) return;
     setBusy(true);
-    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const values = new FormData(event.currentTarget);
     try {
       const data = await request('/api/claims', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...values, foundItemId: selectedItem.id }),
+        body: JSON.stringify({
+          foundItemId: selectedItem.id,
+          answers: [0, 1, 2].map(index => values.get(`challengeAnswer${index}`)),
+          proofDetails: values.get('proofDetails'),
+        }),
       });
       setClaimPass(data.offlinePass);
       setModal('pass');
       notify('Your claim pass is ready. Save the code for pickup.');
       const result = await request(`/api/claims/my-claims?studentId=${encodeURIComponent(user.studentId || '')}`);
       setClaims(result.claims);
-    } catch (error) {
-      notify(error.message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function verifyChallenge(event) {
-    event.preventDefault();
-    if (!selectedItem) return;
-    setBusy(true);
-    const answer = new FormData(event.currentTarget).get('answer');
-    try {
-      const result = await request('/api/claims/challenge/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          foundItemId: selectedItem.id,
-          claimantAnswer: answer,
-          claimantStudentId: user.studentId || '',
-          claimantName: user.name,
-        }),
-      });
-      if (!result.verified) {
-        notify(result.message, 'warning');
-        return;
-      }
-      setClaimPass({
-        claimCode: result.claimCode,
-        qrPayload: result.qrPayload,
-        custodyDesk: result.pickupDesk,
-        instructions: 'Present your campus ID at the pickup desk.',
-      });
-      setModal('pass');
-      const claimData = await request(`/api/claims/my-claims?studentId=${encodeURIComponent(user.studentId || '')}`);
-      setClaims(claimData.claims);
-      notify('Ownership challenge passed. Your pickup pass is ready.');
     } catch (error) {
       notify(error.message, 'error');
     } finally {
@@ -837,7 +812,7 @@ function App() {
               </>}
               <Field label="Description and distinguishing details"><textarea name="description" rows="3" placeholder="Color, brand, marks, or other identifying details" required /></Field>
               <Field label="Photo (optional)"><input name="photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif" /></Field>
-              {modal === 'report-found' && <><Field label="Private ownership question (optional)"><input name="challengeQuestion" placeholder="A detail only the owner would know" /></Field><Field label="Private answer (optional)"><input name="challengeAnswer" placeholder="Keep this out of the public description" /></Field></>}
+              {modal === 'report-found' && <fieldset className="challenge-box"><legend>Owner verification questions (all required)</legend><span>Set three details only the item’s owner is likely to know. Claimants must answer all three correctly.</span>{[0, 1, 2].map(index => <div className="form-stack" key={index}><Field label={`Question ${index + 1}`}><input name={`challengeQuestion${index}`} placeholder="A detail only the owner would know" minLength="3" maxLength="500" required /></Field><Field label={`Answer ${index + 1}`}><input name={`challengeAnswer${index}`} placeholder="Keep this answer out of the public description" minLength="3" maxLength="200" required /></Field></div>)}</fieldset>}
               <button className="button button-primary button-wide" disabled={busy}>{busy ? 'Submitting…' : 'Submit report'}</button>
             </form>
           </>}
@@ -847,8 +822,8 @@ function App() {
             {selectedItem.photoUrl && <img className="detail-photo" src={selectedItem.photoUrl} alt={selectedItem.title} />}
             <div className="detail-facts"><span>⌖ {selectedItem.location}</span><span>◷ {dateLabel(selectedItem.date || selectedItem.createdAt)}</span><span>✓ {selectedItem.custodyLocation}</span></div>
             <p className="detail-description">{selectedItem.description}</p>
-            {challengePrompt && <div className="challenge-box"><strong>Private ownership check</strong><span>This item has an owner-only verification question. Answer it during the claim process.</span></div>}
-            <button className="button button-primary button-wide" onClick={() => requireSignIn('claim')}>Claim this item</button>
+            <div className="challenge-box"><strong>Owner verification</strong><span>{challengeQuestions.length === 3 ? 'Answer all three owner-set questions correctly to submit a claim.' : 'This item does not have the three required verification questions and cannot be claimed online.'}</span></div>
+            <button className="button button-primary button-wide" onClick={() => requireSignIn('claim')} disabled={challengeQuestions.length !== 3}>Claim this item</button>
             <div className="catalog-footer">
               <button className="button button-outline" onClick={() => setModal('edit-item')}>Edit item</button>
               {selectedItem.status !== 'returned' && <button className="button button-outline" onClick={markItemReturned} disabled={busy}>Mark returned</button>}
@@ -872,9 +847,8 @@ function App() {
           </>}
 
           {modal === 'claim' && selectedItem && <>
-            <p className="eyebrow">VERIFY YOUR OWNERSHIP</p><h2 id="modal-title">Claim {selectedItem.title}</h2><p className="modal-description">Share specific details to help our security team verify it belongs to you.</p>
-            {challengePrompt && <form className="challenge-form" onSubmit={verifyChallenge}><Field label={challengePrompt}><input name="answer" required /></Field><button className="button button-dark" disabled={busy}>{busy ? 'Checking…' : 'Verify ownership'}</button><span>Correct answers can receive an instant pickup pass.</span></form>}
-            <form className="form-stack" onSubmit={submitClaim}><Field label="Your full name"><input name="claimantName" defaultValue={user?.name || ''} required /></Field><div className="form-row"><Field label="Student / staff ID"><input name="studentId" defaultValue={user?.studentId || ''} required /></Field><Field label="Phone number"><input name="phone" type="tel" placeholder="+91" /></Field></div><Field label="Proof of ownership"><textarea name="proofDetails" rows="3" placeholder="Serial number, unique marks, or item contents" required /></Field><button className="button button-primary button-wide" disabled={busy}>{busy ? 'Submitting…' : 'Submit claim request'}</button></form>
+            <p className="eyebrow">VERIFY YOUR OWNERSHIP</p><h2 id="modal-title">Claim {selectedItem.title}</h2><p className="modal-description">Answer all three questions correctly to submit your claim. Proof of ownership is optional.</p>
+            {challengeQuestions.length === 3 ? <form className="form-stack" onSubmit={submitClaim}>{challengeQuestions.map((prompt, index) => <Field label={prompt} key={index}><input name={`challengeAnswer${index}`} minLength="3" maxLength="200" required /></Field>)}<Field label="Proof of ownership (optional)"><textarea name="proofDetails" rows="3" placeholder="Optional: serial number, unique marks, or item contents" maxLength="3000" /></Field><button className="button button-primary button-wide" disabled={busy}>{busy ? 'Checking answers…' : 'Submit claim'}</button></form> : <div className="challenge-box"><strong>Claim unavailable</strong><span>Three ownership questions are not configured for this item.</span></div>}
           </>}
 
           {modal === 'pass' && claimPass && <><p className="eyebrow">OFFLINE PICKUP PASS</p><h2 id="modal-title">Your claim is ready.</h2><p className="modal-description">Keep this code and present it with your campus ID at the desk.</p><div className="pass-code">{claimPass.claimCode}</div><div className="pass-details"><strong>Pickup location</strong><span>{claimPass.custodyDesk}</span><p>{claimPass.instructions}</p></div><button className="button button-primary button-wide" onClick={() => setModal('')}>Done</button></>}

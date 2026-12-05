@@ -73,11 +73,23 @@ async function createChallengeHash(answer) {
   return challenge;
 }
 
+async function verifyChallengeAnswers(answers, challenge) {
+  if (!Array.isArray(answers) || answers.length !== 3 ||
+      !challenge || !Array.isArray(challenge.questions) || challenge.questions.length !== 3) {
+    return false;
+  }
+  for (let index = 0; index < challenge.questions.length; index += 1) {
+    if (!await verifyChallengeAnswer(answers[index], challenge.questions[index])) return false;
+  }
+  return true;
+}
+
 module.exports = {
   CURRENT_ALGORITHM,
   LEGACY_ALGORITHM,
   createChallengeHash,
   hasUsableHash,
   normalizeAnswer,
-  verifyChallengeAnswer
+  verifyChallengeAnswer,
+  verifyChallengeAnswers
 };

@@ -24,7 +24,7 @@ const foundStatuses = new Set([
   'disposed'
 ]);
 
-function publicItem(item, hasChallenge = false, challengePrompt = null) {
+function publicItem(item, hasChallenge = false, challengeQuestions = null) {
   return {
     id: item.id,
     itemCode: item.itemCode,
@@ -38,7 +38,7 @@ function publicItem(item, hasChallenge = false, challengePrompt = null) {
     foundAt: item.foundAt,
     date: item.date,
     hasChallenge,
-    challengePrompt
+    challengeQuestions
   };
 }
 
@@ -58,20 +58,16 @@ router.get('/', validateRequest({ query: pageQuery }), async (req, res) => {
   });
   const ids = result.items.map(item => item.id);
   const challenges = ids.length
-    ? await Challenge.find({ foundItemId: { $in: ids } }).select('foundItemId prompt').lean()
+    ? await Challenge.find({ foundItemId: { $in: ids } }).select('foundItemId questions.prompt').lean()
     : [];
-  const challengeByItemId = new Map(challenges.map(challenge => [
-    String(challenge.foundItemId),
-    challenge
-  ]));
+  const challengeItemIds = new Set(challenges
+    .filter(challenge => challenge.questions && challenge.questions.length === 3)
+    .map(challenge => String(challenge.foundItemId)));
   res.json({
     success: true,
     total: result.total,
     locations: result.locations,
-    items: result.items.map(item => {
-      const challenge = challengeByItemId.get(item.id);
-      return publicItem(item, Boolean(challenge));
-    }),
+    items: result.items.map(item => publicItem(item, challengeItemIds.has(item.id))),
     page: result.page,
     limit: result.limit
   });
@@ -85,7 +81,11 @@ router.get('/:id', validateRequest({ params: idParams }), async (req, res) => {
   const challenge = await db.getChallengeByItemId(item.id);
   return res.json({
     success: true,
-    item: publicItem(item, Boolean(challenge), challenge ? challenge.prompt : null)
+    item: publicItem(
+      item,
+      Boolean(challenge && challenge.questions && challenge.questions.length === 3),
+      challenge && challenge.questions ? challenge.questions.map(question => question.prompt) : []
+    )
   });
 });
 
@@ -110,19 +110,14 @@ router.post(
       status: req.user.role === 'student' ? 'pending_review' : 'in_custody'
     });
 
-    let hasChallenge = false;
-    if (body.challengeQuestion) {
-      await db.createChallenge({
-        foundItemId: item.id,
-        prompt: body.challengeQuestion,
-        answer: body.challengeAnswer
-      });
-      hasChallenge = true;
-    }
+    await db.createChallenge({
+      foundItemId: item.id,
+      questions: body.challengeQuestions
+    });
     return res.status(201).json({
       success: true,
       message: 'Found item report submitted.',
-      item: publicItem(item, hasChallenge),
+      item: publicItem(item, true),
       piiSanitized: pii.redactedCount > 0
     });
   }

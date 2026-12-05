@@ -1,41 +1,3 @@
-// const { z } = require('zod');
-
-// const id = z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
-// const text = (min, max) => z.string().trim().min(min).max(max);
-// const optionalPhoto = z.string().max(1200).regex(/^$|^\/uploads\/[A-Za-z0-9._-]+$/).optional();
-
-// const foundItemBody = z.object({
-//   title: text(2, 160),
-//   category: text(2, 80),
-//   location: text(2, 240),
-//   custodyLocation: text(2, 240).optional(),
-//   description: text(3, 3000),
-//   photoUrl: optionalPhoto,
-//   challengeQuestion: text(3, 500).optional(),
-//   challengeAnswer: text(3, 200).optional()
-// }).strict().refine(
-//   value => Boolean(value.challengeQuestion) === Boolean(value.challengeAnswer),
-//   'Challenge question and answer must be supplied together.'
-// );
-
-// const foundItemUpdateBody = z.object({
-//   title: text(2, 160),
-//   category: text(2, 80),
-//   location: text(2, 240),
-//   custodyLocation: text(2, 240).optional(),
-//   description: text(3, 3000),
-//   photoUrl: optionalPhoto
-// }).strict();
-
-// const lostItemBody = z.object({
-//   title: text(2, 160),
-//   category: text(2, 80),
-//   approxLocation: text(2, 240),
-//   lostDateTime: z.string().datetime({ offset: true }).optional(),
-//   description: text(3, 3000),
-//   photoUrl: optionalPhoto
-// }).strict();
-
 const { z } = require('zod');
 
 const id = z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
@@ -55,6 +17,11 @@ const optionalEmail = z.string().trim().max(254)
   .transform(v => v || undefined);
 
 const optionalPhoto = z.string().max(1200).regex(/^$|^\/uploads\/[A-Za-z0-9._-]+$/).optional();
+const challengeQuestions = z.array(z.object({
+  prompt: text(3, 500),
+  answer: text(3, 200)
+}).strict()).length(3);
+const challengeAnswers = z.array(text(3, 200)).length(3);
 
 const foundItemBody = z.object({
   title: text(2, 160),
@@ -63,14 +30,10 @@ const foundItemBody = z.object({
   custodyLocation: optionalText(2, 240),
   description: text(3, 3000),
   photoUrl: optionalPhoto,
-  challengeQuestion: optionalText(3, 500),
-  challengeAnswer: optionalText(3, 200),
+  challengeQuestions,
   finderName: optionalText(2, 120),
   finderEmail: optionalEmail
-}).strict().refine(
-  value => Boolean(value.challengeQuestion) === Boolean(value.challengeAnswer),
-  'Challenge question and answer must be supplied together.'
-);
+}).strict();
 
 const foundItemUpdateBody = z.object({
   title: text(2, 160),
@@ -96,12 +59,13 @@ const lostItemBody = z.object({
 
 const claimBody = z.object({
   foundItemId: id,
-  proofDetails: text(10, 3000)
+  answers: challengeAnswers,
+  proofDetails: optionalText(10, 3000)
 }).strict();
 
 const challengeBody = z.object({
   foundItemId: id,
-  claimantAnswer: text(3, 200)
+  answers: challengeAnswers
 }).strict();
 
 const statusBody = z.object({

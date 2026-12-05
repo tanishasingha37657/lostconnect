@@ -38,8 +38,10 @@ const {
   LEGACY_ALGORITHM,
   createChallengeHash,
   hasUsableHash,
-  verifyChallengeAnswer
+  verifyChallengeAnswer,
+  verifyChallengeAnswers
 } = require('../services/challengeAnswers');
+const { claimBody, foundItemBody } = require('../middleware/schemas');
 const {
   parseArguments,
   buildPlan,
@@ -257,6 +259,53 @@ test('challenge hashes use scrypt and verify legacy SHA-256 records', async () =
   assert.equal(hasUsableHash({ ...legacy, answerHash: '' }), false);
   assert.equal(await verifyChallengeAnswer('Olive green', { ...legacy, answerSalt: 'bad' }), false);
   assert.equal(LEGACY_ALGORITHM, 'sha256-v1');
+});
+
+test('found reports and claims require three ownership questions and answers, but not proof details', async () => {
+  const foundItem = {
+    title: 'Blue water bottle',
+    category: 'accessories',
+    location: 'Central Library',
+    description: 'Blue steel bottle with a scratched base.',
+    challengeQuestions: [1, 2, 3].map(index => ({
+      prompt: `What is detail number ${index}?`,
+      answer: `private answer ${index}`
+    }))
+  };
+  assert.equal(foundItemBody.safeParse(foundItem).success, true);
+  assert.equal(foundItemBody.safeParse({
+    ...foundItem,
+    challengeQuestions: foundItem.challengeQuestions.slice(0, 2)
+  }).success, false);
+  assert.equal(foundItemBody.safeParse({
+    ...foundItem,
+    challengeQuestions: undefined
+  }).success, false);
+  assert.equal(claimBody.safeParse({
+    foundItemId: 'found_1',
+    answers: ['private answer 1', 'private answer 2', 'private answer 3']
+  }).success, true);
+  assert.equal(claimBody.safeParse({
+    foundItemId: 'found_1',
+    answers: ['private answer 1', 'private answer 2']
+  }).success, false);
+
+  const questions = [];
+  for (const [index, answer] of ['first answer', 'second answer', 'third answer'].entries()) {
+    questions.push({
+      prompt: `Question ${index + 1}`,
+      ...(await createChallengeHash(answer))
+    });
+  }
+  const challenge = { questions };
+  assert.equal(await verifyChallengeAnswers(
+    ['first answer', 'second answer', 'third answer'],
+    challenge
+  ), true);
+  assert.equal(await verifyChallengeAnswers(
+    ['first answer', 'wrong answer', 'third answer'],
+    challenge
+  ), false);
 });
 
 test('migration preview redacts challenge plaintext, hash, and salt', () => {

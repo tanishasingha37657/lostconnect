@@ -48,6 +48,24 @@ async function createClaimForUser(req, foundItem, fields) {
   }
 }
 
+async function verifyClaimAnswers(userId, foundItemId, answers) {
+  const challenge = await db.getChallengeByItemId(foundItemId);
+  if (!challenge || !Array.isArray(challenge.questions) || challenge.questions.length !== 3) {
+    return { unavailable: true };
+  }
+  if (answers.some(answer => normalizeAnswer(answer).length < 3)) {
+    return { invalid: true };
+  }
+  const attempt = await consumeChallengeAttempt(userId, foundItemId, challenge.attemptsLimit || 5);
+  if (!attempt.allowed) return { locked: true };
+  const verified = await db.verifyChallengeAnswers(answers, challenge);
+  if (!verified) {
+    await lockChallengeAttempt(attempt, challenge.attemptsLimit || 5);
+    return { verified: false };
+  }
+  return { verified: true };
+}
+
 router.post(
   '/',
   requireAuth,
@@ -59,16 +77,34 @@ router.post(
     if (!foundItem || !activeItemStatuses.has(foundItem.status)) {
       return res.status(404).json({ error: 'Found item is not available for claims.' });
     }
+    const verification = await verifyClaimAnswers(
+      req.user._id,
+      foundItem.id,
+      req.validated.body.answers
+    );
+    if (verification.unavailable) {
+      return res.status(409).json({ error: 'This item does not have three ownership questions configured.' });
+    }
+    if (verification.invalid) {
+      return res.status(400).json({ error: 'Each answer must contain at least three meaningful characters.' });
+    }
+    if (verification.locked) {
+      return res.status(429).json({ error: 'Challenge attempts are locked. Try again later.' });
+    }
+    if (!verification.verified) {
+      return res.status(400).json({ error: 'One or more answers did not match. No claim was created.' });
+    }
     const result = await createClaimForUser(req, foundItem, {
-      proofDetails: req.validated.body.proofDetails,
-      status: 'pending_verification'
+      proofDetails: req.validated.body.proofDetails || '',
+      status: 'pre_approved_by_challenge',
+      challengePassed: true
     });
     if (result.conflict) {
       return res.status(409).json({ error: 'You already have an active claim for this item.' });
     }
     return res.status(201).json({
       success: true,
-      message: 'Claim submitted for security review.',
+      message: 'Ownership questions passed. Your claim is ready for security review.',
       claim: {
         id: result.claim.id,
         foundItemTitle: result.claim.foundItemTitle,
@@ -92,35 +128,27 @@ router.post(
   requireRole('student'),
   validateRequest({ body: challengeBody }),
   async (req, res) => {
-    const { foundItemId, claimantAnswer } = req.validated.body;
+    const { foundItemId, answers } = req.validated.body;
     const foundItem = await db.getFoundItemById(foundItemId);
     if (!foundItem || !activeItemStatuses.has(foundItem.status)) {
       return res.status(404).json({ error: 'Found item is not available for claims.' });
     }
-    const challenge = await db.getChallengeByItemId(foundItemId);
-    if (!challenge) return res.status(404).json({ error: 'No challenge is available for this item.' });
-    if (normalizeAnswer(claimantAnswer).length < 3) {
-      return res.status(400).json({ error: 'Challenge answer must contain at least three meaningful characters.' });
+    const verification = await verifyClaimAnswers(req.user._id, foundItemId, answers);
+    if (verification.unavailable) {
+      return res.status(409).json({ error: 'This item does not have three ownership questions configured.' });
     }
-    const attempt = await consumeChallengeAttempt(
-      req.user._id,
-      foundItemId,
-      challenge.attemptsLimit || 5
-    );
-    if (!attempt.allowed) {
+    if (verification.invalid) {
+      return res.status(400).json({ error: 'Each answer must contain at least three meaningful characters.' });
+    }
+    if (verification.locked) {
       return res.status(429).json({ error: 'Challenge attempts are locked. Try again later.' });
     }
-    const verified = challenge.answerHash
-      ? await db.verifyChallengeAnswer(claimantAnswer, challenge)
-      : Boolean(challenge.answerNormalized) &&
-        normalizeAnswer(challenge.answerNormalized) === normalizeAnswer(claimantAnswer);
-    if (!verified) {
-      await lockChallengeAttempt(attempt, challenge.attemptsLimit || 5);
+    if (!verification.verified) {
       return res.status(200).json({
         success: false,
         verified: false,
         status: 'challenge_failed',
-        message: 'Answer did not match. You may submit a manual claim for security review.'
+        message: 'One or more answers did not match. No claim was created.'
       });
     }
     const result = await createClaimForUser(req, foundItem, {

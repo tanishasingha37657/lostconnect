@@ -75,9 +75,21 @@ const LostItem = mongoose.model('LostItem', createSchema({
 }), 'lostItems');
 LostItem.schema.index({ title: 'text', description: 'text', approxLocation: 'text' });
 
+const challengeQuestionSchema = new mongoose.Schema({
+  prompt: { type: String, required: true, trim: true, maxlength: 500 },
+  answerHash: { type: String, required: true, trim: true },
+  answerSalt: { type: String, required: true, trim: true },
+  answerHashAlgorithm: { type: String, enum: ['sha256-v1', 'scrypt-v1'], required: true }
+}, { _id: false, strict: true });
+
 const Challenge = mongoose.model('Challenge', createSchema({
   foundItemId: { type: String, required: true, index: true },
-  prompt: { type: String, required: true, trim: true, maxlength: 500 },
+  questions: {
+    type: [challengeQuestionSchema],
+    required: true,
+    validate: value => value.length === 3
+  },
+  prompt: { type: String, trim: true, maxlength: 500 },
   answerHash: { type: String, trim: true },
   answerSalt: { type: String, trim: true },
   answerHashAlgorithm: { type: String, enum: ['sha256-v1', 'scrypt-v1'] },
